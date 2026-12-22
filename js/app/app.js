@@ -10,7 +10,6 @@
 
   A.user = null;
   A.db = null;
-  A.version = '1.0';
 
   /* ---------------- База и курс ---------------- */
   /* Учебные базы: у каждого задания/примера есть поле pack (id базы) */
@@ -899,6 +898,7 @@
       page.appendChild(bn);
     }
     page.appendChild(hero);
+    if (G.Version) { var vc = G.Version.homeCard(); if (vc) page.appendChild(vc); }   // один раз после обновления
     if (G.PWA) { var pc = G.PWA.homeCard(); if (pc) page.appendChild(pc); }   // один раз: предложение установить курс как приложение
     if (G.Games) { var gc = G.Games.homeCard(); if (gc) page.appendChild(gc); }
     if (G.Guide) G.Guide.offer(page);   // при первом входе — предложение короткой экскурсии

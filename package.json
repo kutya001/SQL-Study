@@ -1,6 +1,6 @@
 {
   "name": "sql-study",
-  "version": "1.0.0",
+  "version": "1.6.0",
   "description": "SELECT с нуля — интерактивный курс T-SQL (только SELECT) в браузере, без сервера и установки",
   "private": true,
   "license": "AGPL-3.0-only",

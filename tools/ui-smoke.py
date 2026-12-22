@@ -280,7 +280,14 @@ async def old_progress(browser, url, tag, errors):
         assert await pg.locator('.err-box').count() == 0, f'{tag}: ошибка на странице {href}'
     st = await pg.evaluate("({ xp: App.user.xp, done: App.moduleState(App.module('m01')).complete })")
     assert await pg.evaluate(COURSE_PART) == before and st == {'xp': 777, 'done': True}, f'{tag}: прогресс изменился: {st}'
-    print(f'  {tag}: уроки, задания, модули и XP на месте'); await ctx.close()
+    # после обновления — один раз «Курс обновлён», номер версии внизу страницы
+    await pg.evaluate("localStorage.removeItem('sqlkurs.seenVersion'); App.go('#/trainer')"); await pg.wait_for_timeout(200)
+    await pg.evaluate("App.go('#/home')"); await pg.wait_for_timeout(300)
+    assert await pg.locator('.ver-new').count() == 1 and await pg.evaluate("CHANGELOG[0].v") in await pg.locator('#foot').inner_text(), f'{tag}: версия курса не показана'
+    await pg.evaluate("document.querySelector('.ver-new .primary').click()")
+    assert await pg.locator('.modal .ver').count() == await pg.evaluate("CHANGELOG.length") and await pg.locator('.ver-new').count() == 0, f'{tag}: окно «Что нового»'
+    assert await pg.evaluate(COURSE_PART) == before, f'{tag}: показ версии изменил прогресс'
+    print(f'  {tag}: уроки, задания, модули и XP на месте; версия и «Что нового» показаны'); await ctx.close()
 
 # Установка и работа без интернета: файлы курса в кэше, без сети курс открывается, прогресс на месте
 async def pwa(browser, url, tag, errors):
