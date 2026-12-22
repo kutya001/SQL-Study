@@ -280,6 +280,7 @@
         h('div.lr-main', h('div.lr-t', 'Домашнее задание'), h('div.muted.small', ms.hw + ' ' + U.plural(ms.hw, 'задача', 'задачи', 'задач') + ' · решено ' + ms.hwDone)),
         h('span.lr-go', 'открыть')));
     }
+    var gr = G.Games && G.Games.moduleRow(m.id); if (gr) list.appendChild(gr);   // игры — по желанию, на прохождение модуля не влияют
     page.appendChild(list);
     if (m.read && m.read.length) {
       var rd = h('div.card.pad', h('h3', 'Почитать подробнее'));

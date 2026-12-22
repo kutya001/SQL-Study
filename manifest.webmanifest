@@ -1,0 +1,17 @@
+{
+  "name": "SELECT с нуля — курс SQL для аналитиков",
+  "short_name": "SELECT с нуля",
+  "description": "Интерактивный курс T-SQL: уроки, задачи, игры и песочница. Работает без интернета.",
+  "lang": "ru",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#eff1f7",
+  "theme_color": "#eff1f7",
+  "categories": ["education"],
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

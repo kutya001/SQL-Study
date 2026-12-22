@@ -52,7 +52,7 @@ const ids = new Set(), usedMarks = new Set();
 });
 // страницы не должны «делить» экскурсии: один адрес — одна экскурсия
 const withPage = (D.tours || []).filter(t => t.page);
-['#/home', '#/m/x', '#/l/x/1', '#/t/x', '#/hw/x', '#/set/x', '#/trainer', '#/trainer/2/all', '#/sandbox', '#/sandbox/bank', '#/schema', '#/schema/bank', '#/packs', '#/profile', '#/cheat', '#/ach'].forEach(href => {
+['#/home', '#/m/x', '#/l/x/1', '#/t/x', '#/hw/x', '#/set/x', '#/trainer', '#/trainer/2/all', '#/games', '#/games/m01', '#/play/round/m01', '#/sandbox', '#/sandbox/bank', '#/schema', '#/schema/bank', '#/packs', '#/profile', '#/cheat', '#/ach'].forEach(href => {
   const hit = withPage.filter(t => new RegExp(t.page).test(href));
   if (hit.length > 1) err('страница ' + href, 'подходит сразу нескольким экскурсиям: ' + hit.map(t => t.id).join(', '));
   if (!hit.length) warns.push('страница ' + href + ' — нет своей экскурсии');

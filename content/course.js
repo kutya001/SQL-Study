@@ -76,6 +76,11 @@ window.COURSE = {
     { id: 'tr_l5', icon: '🧠', title: 'Эксперт', desc: 'Решить 5 задач тренажёра уровня «Эксперт»', test: function (s) { return s.trainerLevel(5) >= 5; } },
     { id: 'tr_all', icon: '🏆', title: 'Чемпион тренажёра', desc: 'Решить все задачи тренажёра', test: function (s) { return s.trainerAll > 0 && s.trainer >= s.trainerAll; } },
     { id: 'sandbox20', icon: '🔬', title: 'Исследователь', desc: 'Выполнить 20 запросов в песочнице', test: function (s) { return s.sandboxRuns >= 20; } },
-    { id: 'xp1000', icon: '⭐', title: 'Тысяча очков', desc: 'Набрать 1000 XP', test: function (s) { return s.xp >= 1000; } }
+    { id: 'xp1000', icon: '⭐', title: 'Тысяча очков', desc: 'Набрать 1000 XP', test: function (s) { return s.xp >= 1000; } },
+    { id: 'game1', icon: '🎮', title: 'Игрок', desc: 'Пройти первый игровой раунд', test: function (s) { return s.games.played >= 1; } },
+    { id: 'game_stars', icon: '✨', title: 'Чистая игра', desc: 'Пройти 5 модулей в играх на три звезды', test: function (s) { return s.games.perfect >= 5; } },
+    { id: 'game_cross', icon: '🔤', title: 'Кроссвордист', desc: 'Разгадать 3 кроссворда разных модулей', test: function (s) { return s.games.cross >= 3; } },
+    { id: 'game_blitz', icon: '⚡', title: 'Молния', desc: 'Дать 20 верных ответов в блице', test: function (s) { return s.games.blitz >= 20; } },
+    { id: 'game_tests', icon: '📝', title: 'Экзамен', desc: 'Сдать тесты всех модулей', test: function (s) { return s.games.all > 0 && s.games.tests >= s.games.all; } }
   ]
 };

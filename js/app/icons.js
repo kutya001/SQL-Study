@@ -49,6 +49,12 @@
     shield: '<path d="M12 3l7 3v5.5c0 4.4-3 8-7 9.5-4-1.5-7-5.1-7-9.5V6z"/><path d="M8.8 12.2l2.2 2.2 4.2-4.4"/>',
     edit: '<path d="M15.5 4.5l4 4L9 19H5v-4z"/><path d="M13.5 6.5l4 4"/>',
     flame: '<path d="M12 21c3.9 0 6.5-2.6 6.5-6.3 0-3.2-2-5.2-3.4-7.2-.4 1.6-1.2 2.6-2.3 3.1C13.5 7.5 12 4.8 9.6 3c.2 3-1.2 4.8-2.6 6.6C5.9 11 5.5 12.6 5.5 14.7 5.5 18.4 8.1 21 12 21z"/>',
+    heart: '<path d="M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.2a4.3 4.3 0 0 1 7.5 2.6C19.5 15.4 12 20 12 20z"/>',
+    gamepad: '<path d="M7.5 7h9a5 5 0 0 1 4.9 4l.8 4.2a2.8 2.8 0 0 1-4.9 2.3L15.5 15h-7l-1.8 2.5a2.8 2.8 0 0 1-4.9-2.3L2.6 11a5 5 0 0 1 4.9-4z"/><path d="M8.5 9.5v3M7 11h3"/><circle cx="15" cy="11.8" r=".9" fill="currentColor"/><circle cx="17.3" cy="10" r=".9" fill="currentColor"/>',
+    cards: '<rect x="8" y="4" width="12" height="15" rx="2.5"/><path d="M5 7.5l-1.3.5a2 2 0 0 0-1.1 2.6l3 8.3a2 2 0 0 0 2.6 1.1l1.3-.5"/>',
+    crossword: '<path d="M9 3.5h6v5.7h5.5v5.6H15v5.7H9v-5.7H3.5V9.2H9z"/><path d="M9 9.2h6v5.6H9z"/>',
+    volume: '<path d="M4 9.5v5h3.5L12 18.5v-13L7.500 9.5z"/><path d="M15.500 9a4 4 0 0 1 0 6M18 6.500a7.500 7.500 0 0 1 0 11"/>',
+    'volume-off': '<path d="M4 9.5v5h3.500L12 18.500v-13L7.500 9.500z"/><path d="M16 9.500l5 5M21 9.500l-5 5"/>',
     star: '<path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.8z"/>',
     info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.6v.4"/>',
     alert: '<path d="M10.3 4.4L2.9 17.5A2 2 0 0 0 4.6 20.5h14.8a2 2 0 0 0 1.7-3L13.7 4.4a2 2 0 0 0-3.4 0z"/><path d="M12 9.5v4.5M12 17v.3"/>',
@@ -141,7 +147,7 @@
   };
 
   // Значки достижений
-  var ACH = { first_run: 'rocket', first_task: 'check-circle', solved25: 'puzzle', solved100: 'dumbbell', clean5: 'target', persist: 'refresh', streak3: 'flame', streak7: 'calendar', mod1: 'sprout', mod8: 'chart', mod9: 'link', mod13: 'window', half: 'mountain', grad: 'cap', hw_all: 'books', tr10: 'zap', tr_l5: 'sparkles', tr_all: 'trophy', sandbox20: 'flask', xp1000: 'star' };
+  var ACH = { first_run: 'rocket', first_task: 'check-circle', solved25: 'puzzle', solved100: 'dumbbell', clean5: 'target', persist: 'refresh', streak3: 'flame', streak7: 'calendar', mod1: 'sprout', mod8: 'chart', mod9: 'link', mod13: 'window', half: 'mountain', grad: 'cap', hw_all: 'books', tr10: 'zap', tr_l5: 'sparkles', tr_all: 'trophy', sandbox20: 'flask', game1: 'gamepad', game_stars: 'sparkles', game_cross: 'crossword', game_blitz: 'zap', game_tests: 'cap', xp1000: 'star' };
   Icon.achName = function (id) { return ACH[id] || 'award'; };
   Icon.ach = function (id, size) { return Icon(Icon.achName(id), size || 20); };
 

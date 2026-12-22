@@ -39,6 +39,9 @@ jobs:
       - name: Подсказки и экскурсии — структура, метки элементов, ссылки
         run: node tools/validate-guide.js
 
+      - name: Игры — запросы, ответы и кроссворды
+        run: node tools/validate-games.js
+
       - name: Пересобрать schemas/index.js
         run: node tools/build-index.js
 
@@ -52,6 +55,9 @@ jobs:
             git commit -m "Пересобран schemas/index.js"
             git push
           fi
+
+      - name: Пересобрать sw.js (установленное приложение и работа без интернета)
+        run: node tools/build-pwa.js
 
       - name: Настроить Pages
         if: github.event_name != 'pull_request'

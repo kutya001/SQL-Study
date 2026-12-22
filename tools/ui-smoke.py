@@ -128,7 +128,7 @@ async def guide(browser, url, tag, errors, phone):
     task = await pg.evaluate("(App.trainerTasks().find(t => t.hint) || {}).id")
     lesson = await pg.evaluate("""(() => { for (const x of App.allLessons()) { const k = x.l.steps.findIndex(s => s.t === 'example'); if (k >= 0) return App.lessonHref(x.m, x.i, k); } return null; })()""")
     module = await pg.evaluate("(() => { const m = App.modules().find(m => m.homework && m.homework.length); return m ? App.modHref(m) : null; })()")
-    pages = [('intro', '#/home'), ('module', module), ('lesson', lesson), ('task', '#/t/' + task), ('trainer', '#/trainer'), ('sandbox', '#/sandbox'),
+    pages = [('intro', '#/home'), ('module', module), ('lesson', lesson), ('task', '#/t/' + task), ('trainer', '#/trainer'), ('games', '#/games'), ('gamemod', '#/games/m01'), ('play', '#/play/round/m01'), ('sandbox', '#/sandbox'),
              ('schema', '#/schema'), ('packs', '#/packs'), ('profile', '#/profile'), ('cheat', '#/cheat'), ('ach', '#/ach')]
     total = 0
     for tid, href in pages:
@@ -174,6 +174,127 @@ async def guide(browser, url, tag, errors, phone):
     print(f'  {tag}: знакомство — {n} шагов; экскурсий по страницам {len(pages)}, шагов пройдено {total}; меню «?», метки и «О курсе» работают')
     await ctx.close()
 
+# Игры: каждое задание каждого модуля показывается, помещается на экран и принимает верный ответ; режимы проходятся до итога;
+# прогресс курса (уроки, задания, модули) от игр не меняется.
+COURSE_PART = "JSON.stringify([App.user.lessons, App.user.items, App.user.modulesDone])"
+async def games(browser, url, tag, errors, phone):
+    ctx = await browser.new_context(**({'viewport': {'width': 360, 'height': 740}, 'is_mobile': True, 'has_touch': True} if phone else {'viewport': {'width': 1300, 'height': 860}}))
+    pg = await ctx.new_page()
+    pg.on('pageerror', lambda e: errors.append(f'{tag}: {e}'))
+    pg.on('console', lambda m: m.type == 'error' and errors.append(f'{tag}: {m.text}'))
+    await pg.goto(url); await pg.wait_for_timeout(900)
+    await pg.get_by_text('Хранить в браузере', exact=True).click(); await pg.wait_for_timeout(300)
+    await pg.fill('input[placeholder^="Фамилия и имя"]', 'Проверка Игр')
+    await pg.get_by_text('Создать и начать').click(); await pg.wait_for_timeout(1200)
+    await pg.evaluate("App.setPref('bg', 'off')")
+    await pg.evaluate("App.afterProgress()")   # курс сам заводит пустые записи уроков при первом действии — это не игры
+    before = await pg.evaluate(COURSE_PART)
+    over = "document.documentElement.scrollWidth - innerWidth"
+    async def ended(what):
+        try: await pg.wait_for_selector('.gp-end', timeout=6000)
+        except Exception: raise AssertionError(f'{tag}: {what}: нет экрана итога')
+        assert await pg.evaluate(over) <= 0, f'{tag}: {what}: горизонтальная прокрутка'
+    async def click(sel):
+        await pg.evaluate("(s) => document.querySelector(s).click()", sel)
+    mods = await pg.evaluate("Object.keys(GAMES.modules)")
+    await pg.goto(url + '#/games'); await pg.wait_for_timeout(300)
+    assert await pg.locator('.g-node').count() == len(mods) and await pg.evaluate(over) <= 0, f'{tag}: страница «Игры» неполная'
+    kinds, n = set(), 0
+    for m in mods:
+        total = await pg.evaluate("(m) => GAMES.modules[m].tasks.length", m)
+        guard = 0
+        # играем раунды, пока не встретятся все задания модуля; первое задание первого раунда — с ошибкой не трогаем
+        while await pg.evaluate("(m) => Object.keys((App.user.games || {seen: {}}).seen).filter(k => k.startsWith(m + ':')).length", m) < total:
+            guard += 1; assert guard < 6, f'{tag}: {m}: не все задания встретились в раундах'
+            await pg.evaluate("(m) => App.go('#/play/round/' + m)", m); await pg.wait_for_timeout(120)
+            for _ in range(8):
+                k = await pg.evaluate("Games.cur && Games.cur.kind")
+                assert k, f'{tag}: {m}: раунд прервался'
+                kinds.add(k); n += 1
+                assert await pg.evaluate(over) <= 0, f'{tag}: {m}, {k}: горизонтальная прокрутка'
+                await pg.evaluate("Games.cur.solve()")
+                if k == 'pairs': await pg.wait_for_selector('.gp-foot.ok', timeout=3000)
+                else:
+                    assert not await pg.evaluate("document.querySelector('.gp-go').disabled"), f'{tag}: {m}, {k}: кнопка «Проверить» не включилась'
+                    await click('.gp-go')
+                cls = await pg.evaluate("document.querySelector('.gp-foot').className")
+                assert 'ok' in cls, f'{tag}: {m}, {k}: верный ответ не принят: ' + str(await pg.evaluate("JSON.stringify(Games.cur.task.t)"))
+                await click('.gp-go'); await pg.wait_for_timeout(20)
+            await ended(f'{m}, раунд')
+            await pg.evaluate("App.go('#/games')"); await pg.wait_for_timeout(40)
+        for mode in ('pairs', 'cross'):
+            await pg.evaluate("(h) => App.go(h)", f'#/play/{mode}/{m}'); await pg.wait_for_timeout(100)
+            assert await pg.evaluate(over) <= 0, f'{tag}: {m}, {mode}: горизонтальная прокрутка'
+            await pg.evaluate("Games.cur.solve()"); await ended(f'{m}, {mode}')
+    assert kinds == {'q', 'tf', 'res', 'bug', 'build', 'gap', 'rows', 'sort', 'group', 'order', 'pairs'}, f'{tag}: встретились не все виды заданий: {kinds}'
+    await pg.evaluate("App.go('#/play/test/m03')"); await pg.wait_for_timeout(100)
+    for _ in range(10):
+        await pg.evaluate("Games.cur.solve()"); await click('.gp-go'); await click('.gp-go'); await pg.wait_for_timeout(20)
+    await ended('тест')
+    await pg.evaluate("App.go('#/play/warm')"); await pg.wait_for_timeout(100)
+    for _ in range(6):
+        await pg.evaluate("Games.cur.solve()")
+        await pg.wait_for_timeout(450)
+        if not await pg.evaluate("document.querySelector('.gp-foot').classList.contains('ok')"): await click('.gp-go')
+        await click('.gp-go'); await pg.wait_for_timeout(20)
+    await ended('разминка')
+    await pg.evaluate("App.go('#/play/cards/m01')"); await pg.wait_for_timeout(100)
+    for _ in range(8): await pg.evaluate("Games.cur && Games.cur.solve()"); await pg.wait_for_timeout(260)
+    await ended('карточки')
+    await pg.evaluate("Games.blitzSec = 2; App.go('#/play/blitz')"); await pg.wait_for_timeout(100)
+    for _ in range(6): await pg.evaluate("Games.cur && Games.cur.solve()")
+    await ended('блиц')
+    # ошибки: пять неверных ответов — жизни кончились, задания попали в «Мои ошибки»
+    await pg.evaluate("App.go('#/play/round/m01')"); await pg.wait_for_timeout(100)
+    for _ in range(14):
+        if await pg.locator('.gp-end').count(): break
+        bad = await pg.evaluate("""(() => { const t = Games.cur.task.t; if (t[0] !== 'q' && t[0] !== 'tf') return false; Games.cur.solve(); const o = [...document.querySelectorAll('.q-opt')].find(b => !b.classList.contains('sel')); o.click(); return true; })()""")
+        if not bad: await pg.evaluate("Games.cur.solve()"); await pg.wait_for_timeout(450)
+        if not await pg.evaluate("/ok|bad/.test(document.querySelector('.gp-foot').className)"): await click('.gp-go')
+        await click('.gp-go'); await pg.wait_for_timeout(20)
+    assert await pg.evaluate("Object.keys(App.user.games.miss).length") > 0, f'{tag}: ошибки не запомнились'
+    assert await pg.evaluate(COURSE_PART) == before, f'{tag}: игры изменили прогресс курса'
+    g = await pg.evaluate("({ s: Games.stats(), xp: App.user.xp })")
+    assert g['s']['played'] == len(mods) and g['s']['cross'] == len(mods), f'{tag}: итоги игр не сохранились: {g}'
+    print(f'  {tag}: модулей {len(mods)}, заданий сыграно {n}, видов {len(kinds)}; тест, разминка, карточки, блиц, пары и кроссворды проходят; прогресс курса не изменился')
+    await ctx.close()
+
+# Прогресс, созданный до появления игр (без поля games), открывается без потерь
+async def old_progress(browser, url, tag, errors):
+    ctx = await browser.new_context(viewport={'width': 1200, 'height': 800}); pg = await ctx.new_page()
+    pg.on('pageerror', lambda e: errors.append(f'{tag}: {e}'))
+    await pg.goto(url); await pg.wait_for_timeout(900)
+    await pg.get_by_text('Хранить в браузере', exact=True).click(); await pg.wait_for_timeout(300)
+    await pg.fill('input[placeholder^="Фамилия и имя"]', 'Давний Ученик')
+    await pg.get_by_text('Создать и начать').click(); await pg.wait_for_timeout(1200)
+    await pg.evaluate("""(() => { const u = App.user, m = App.module('m01');
+      m.lessons.forEach(l => { App.lessonItems(l).forEach(id => { u.items[id] = { ok: true, tries: 2, at: '2026-11-01T00:00:00Z', sql: 'SELECT 1' }; }); u.lessons[l.id] = { visited: true, finished: true, done: true, at: '2026-11-01T00:00:00Z', step: 3 }; });
+      (m.homework || []).forEach(t => { u.items[t.id] = { ok: true, tries: 1 }; }); u.modulesDone.m01 = '2026-11-01T00:00:00Z'; u.xp = 777; delete u.games; App.save(); })()""")
+    before = await pg.evaluate(COURSE_PART); await pg.wait_for_timeout(400)
+    await pg.reload(); await pg.wait_for_timeout(1200)
+    await pg.locator('.continue-btn').click(); await pg.wait_for_timeout(900)
+    for href in ('#/home', '#/games', '#/games/m01', '#/m/m01', '#/profile', '#/ach'):
+        await pg.evaluate("(h) => App.go(h)", href); await pg.wait_for_timeout(200)
+        assert await pg.locator('.err-box').count() == 0, f'{tag}: ошибка на странице {href}'
+    st = await pg.evaluate("({ xp: App.user.xp, done: App.moduleState(App.module('m01')).complete })")
+    assert await pg.evaluate(COURSE_PART) == before and st == {'xp': 777, 'done': True}, f'{tag}: прогресс изменился: {st}'
+    print(f'  {tag}: уроки, задания, модули и XP на месте'); await ctx.close()
+
+# Установка и работа без интернета: файлы курса в кэше, без сети курс открывается, прогресс на месте
+async def pwa(browser, url, tag, errors):
+    ctx = await browser.new_context(viewport={'width': 1200, 'height': 800}); pg = await ctx.new_page()
+    pg.on('pageerror', lambda e: errors.append(f'{tag}: {e}'))
+    await pg.goto(url); await pg.wait_for_timeout(900)
+    await pg.evaluate("navigator.serviceWorker.ready.then(() => 1)")
+    await pg.get_by_text('Хранить в браузере', exact=True).click(); await pg.wait_for_timeout(300)
+    await pg.fill('input[placeholder^="Фамилия и имя"]', 'Без Сети')
+    await pg.get_by_text('Создать и начать').click(); await pg.wait_for_timeout(1000)
+    await pg.evaluate("App.user.xp = 55; App.save()")
+    await ctx.set_offline(True); await pg.reload(); await pg.wait_for_timeout(1300)
+    await pg.locator('.continue-btn').click(); await pg.wait_for_timeout(700)
+    assert await pg.evaluate("App.user.xp") == 55 and await pg.evaluate("Packs.all().length") >= 4, f'{tag}: без сети курс не открылся полностью'
+    print(f'  {tag}: без интернета курс открывается, прогресс на месте'); await ctx.close()
+
 async def main():
     errors = []
     srv = subprocess.Popen([sys.executable, '-m', 'http.server', str(PORT), '--bind', '127.0.0.2', '-d', str(ROOT)],
@@ -184,6 +305,10 @@ async def main():
             browser = await pw.chromium.launch(headless=not SHOW)
             await scenario(browser, f'http://127.0.0.2:{PORT}/', 'сайт (http)', errors)
             await scenario(browser, ROOT.as_uri() + '/index.html', 'из папки (file://)', errors)
+            await old_progress(browser, ROOT.as_uri() + '/index.html', 'прежний прогресс', errors)
+            await pwa(browser, f'http://127.0.0.2:{PORT}/', 'без интернета', errors)
+            await games(browser, ROOT.as_uri() + '/index.html', 'игры, компьютер', errors, False)
+            await games(browser, ROOT.as_uri() + '/index.html', 'игры, телефон', errors, True)
             await guide(browser, ROOT.as_uri() + '/index.html', 'подсказки, компьютер', errors, False)
             await guide(browser, ROOT.as_uri() + '/index.html', 'подсказки, телефон', errors, True)
             await browser.close()
