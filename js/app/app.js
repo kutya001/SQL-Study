@@ -209,7 +209,8 @@
       modDone: function (n) { var m = mods.filter(function (x) { return x.num === n; })[0]; return m && !!u.modulesDone[m.id]; },
       trainer: trainerSolved.length, trainerAll: trTasks.length,
       trainerLevel: function (lv) { return trainerSolved.filter(function (t) { return t.level === lv; }).length; },
-      hwAll: hwAll, hwDone: hwDone, xp: u.xp, sandboxRuns: u.stats.sandboxRuns, persist: persist
+      hwAll: hwAll, hwDone: hwDone, xp: u.xp, sandboxRuns: u.stats.sandboxRuns, persist: persist,
+      games: G.Games ? G.Games.stats() : { total: 0, blitz: 0, played: 0, perfect: 0, cross: 0, tests: 0, all: 0 }
     };
   };
   A.checkAchievements = function () {
@@ -248,6 +249,7 @@
   var NAV = [
     { href: '#/home', title: 'Курс', icon: 'course', re: /^#\/(home|m|l|hw|set)\b/ },
     { href: '#/trainer', title: 'Тренажёр', icon: 'target', re: /^#\/(trainer|t)\b/ },
+    { href: '#/games', title: 'Игры', icon: 'gamepad', re: /^#\/(games|play)\b/ },
     { href: '#/sandbox', title: 'Песочница', icon: 'terminal', re: /^#\/sandbox\b/ },
     { href: '#/schema', title: 'Схема', icon: 'schema', re: /^#\/schema\b/ },
     { href: '#/packs', title: 'Базы', icon: 'database', re: /^#\/packs\b/ },
@@ -262,8 +264,8 @@
   var TABS = [
     { href: '#/home', title: 'Курс', icon: 'course', re: NAV[0].re },
     { href: '#/trainer', title: 'Тренажёр', icon: 'target', re: NAV[1].re },
-    { href: '#/sandbox', title: 'Песочница', icon: 'terminal', re: NAV[2].re },
-    { href: '#/packs', title: 'Базы', icon: 'database', re: NAV[4].re },
+    { href: '#/games', title: 'Игры', icon: 'gamepad', re: NAV[2].re },
+    { href: '#/sandbox', title: 'Песочница', icon: 'terminal', re: NAV[3].re },
     { href: '#/profile', title: 'Профиль', icon: 'user', re: NAV2[2].re }
   ];
   function isMobile() { return window.innerWidth < 1024; }
@@ -311,9 +313,9 @@
         h('button.icon-btn.side-close', { title: 'Закрыть меню', 'aria-label': 'Закрыть меню', onclick: A.closeDrawer }, I('x'))));
       side.appendChild(h('div.side-scroll',
         h('div.side-cap', 'Учёба'),
-        h('nav.side-nav', { 'data-guide': 'nav-study' }, NAV.slice(0, 3).map(function (x) { return navItem(x, route); })),
+        h('nav.side-nav', { 'data-guide': 'nav-study' }, NAV.slice(0, 4).map(function (x) { return navItem(x, route); })),
         h('div.side-cap', 'Данные'),
-        h('nav.side-nav', { 'data-guide': 'nav-data' }, NAV.slice(3).map(function (x) { return navItem(x, route); })),
+        h('nav.side-nav', { 'data-guide': 'nav-data' }, NAV.slice(4).map(function (x) { return navItem(x, route); })),
         h('div.side-cap', 'Вы'),
         h('nav.side-nav', { 'data-guide': 'nav-me' }, NAV2.map(function (x) { return navItem(x, route); }))));
       side.appendChild(h('div.side-foot',
@@ -518,7 +520,7 @@
         try { routes[i][1].apply(null, [view].concat(m.slice(1))); }
         catch (e) { console.error(e); view.appendChild(h('div.page', h('div.err-box', 'Ошибка страницы: ' + e.message))); }
         window.scrollTo(0, y);
-        if (A.user && hash !== '#/start') { A.user.last = hash; }
+        if (A.user && hash !== '#/start') { A.user.last = /^#\/play\//.test(hash) ? '#/games' : hash; }   // в середину игры после входа не возвращаем
         A.renderTop();
         return;
       }
@@ -896,6 +898,8 @@
       page.appendChild(bn);
     }
     page.appendChild(hero);
+    if (G.PWA) { var pc = G.PWA.homeCard(); if (pc) page.appendChild(pc); }   // один раз: предложение установить курс как приложение
+    if (G.Games) { var gc = G.Games.homeCard(); if (gc) page.appendChild(gc); }
     if (G.Guide) G.Guide.offer(page);   // при первом входе — предложение короткой экскурсии
     active.forEach(function (p) {
       var cnt = PF.counts(p);
@@ -984,6 +988,7 @@
       h('p.muted.small', 'Палитру и тему можно сменить в любой момент — кнопкой с палитрой вверху страницы.'),
       h('label.check', wideCb, h('span', 'Интерфейс во всю ширину экрана', h('small', 'иначе содержимое стоит по центру; на компьютере переключается и кнопкой ↔ вверху'))),
       h('label.check', bgCb, h('span', 'Анимация фона', h('small', 'фон за карточками плавно движется и отзывается на прокрутку и курсор; на слабом компьютере можно выключить')))));
+    if (G.PWA) page.appendChild(G.PWA.profileCard());
     if (G.Guide) page.appendChild(G.Guide.profileCard());
     var fileInp = h('input', { type: 'file', accept: '.json,application/json', style: { display: 'none' } });
     fileInp.addEventListener('change', async function () {
