@@ -5,6 +5,14 @@
 // Версия — отпечаток содержимого всех файлов курса: изменился любой файл — у учеников появится «Вышло обновление».
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const root = path.resolve(__dirname, '..');
+// Номер версии берётся из первой записи content/changelog.js и переносится в package.json
+require(path.join(root, 'content/changelog.js'));
+const LOG = globalThis.CHANGELOG, num = v => v.split('.').reduce((s, x) => s * 1000 + +x, 0), pkgFile = path.join(root, 'package.json'), pkg = fs.readFileSync(pkgFile, 'utf8');
+LOG.forEach((r, i) => {
+  const bad = !/^\d+\.\d+\.\d+$/.test(r.v) ? 'номер вида 1.2.3' : !/^\d{4}-\d\d-\d\d$/.test(r.date) ? 'дата вида 2026-12-31' : !r.title || !(r.items || []).length ? 'нужны название и список изменений' : LOG[i + 1] && num(r.v) <= num(LOG[i + 1].v) ? 'номер должен быть больше предыдущего' : '';
+  if (bad) { console.log('ОШИБКА: content/changelog.js, версия ' + r.v + ' — ' + bad); process.exit(1); }
+});
+const pkgNew = pkg.replace(/("version": ")[^"]*/, '$1' + LOG[0].v);
 const files = ['index.html', 'manifest.webmanifest'];
 const walk = (dir, ok) => fs.readdirSync(path.join(root, dir), { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1).forEach(e => {
   const p = dir + '/' + e.name; if (e.isDirectory()) walk(p, ok); else if (ok.test(e.name)) files.push(p);
@@ -40,6 +48,7 @@ self.addEventListener('fetch', function (e) {
 `;
 const target = path.join(root, 'sw.js'), old = fs.existsSync(target) ? fs.readFileSync(target, 'utf8').replace(/\r\n/g, '\n') : '';
 if (process.argv.includes('--check')) {
+  if (pkg !== pkgNew) { console.log('ОШИБКА: версия в package.json не ' + LOG[0].v + ' — выполните node tools/build-pwa.js'); process.exit(1); }
   if (old !== out || page !== html) { console.log('ОШИБКА: sw.js устарел — выполните node tools/build-pwa.js'); process.exit(1); }
-  console.log('sw.js актуален: файлов ' + files.length);
-} else { fs.writeFileSync(target, out); if (page !== html) fs.writeFileSync(path.join(root, 'index.html'), page); console.log((old === out ? 'sw.js не изменился' : 'sw.js пересобран') + ': файлов ' + files.length); }
+  console.log('sw.js актуален: файлов ' + files.length + ', версия курса ' + LOG[0].v);
+} else { if (pkg !== pkgNew) fs.writeFileSync(pkgFile, pkgNew); fs.writeFileSync(target, out); if (page !== html) fs.writeFileSync(path.join(root, 'index.html'), page); console.log((old === out ? 'sw.js не изменился' : 'sw.js пересобран') + ': файлов ' + files.length + ', версия курса ' + LOG[0].v); }

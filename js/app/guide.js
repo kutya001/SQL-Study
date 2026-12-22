@@ -458,6 +458,7 @@
     });
     page.appendChild(h('div.card.pad', h('h2', 'Горячие клавиши'), keys));
     page.appendChild(h('div.card.pad', h('h2', 'Частые вопросы'), faq(H.faq || [])));
+    if (G.Version) page.appendChild(G.Version.card());
     page.appendChild(h('p.muted.small.center', 'Подробная инструкция по установке и хранению прогресса — в файле ИНСТРУКЦИЯ.txt в папке курса.'));
   });
 

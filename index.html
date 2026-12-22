@@ -10,7 +10,7 @@
   <title>SELECT с нуля — курс SQL для аналитиков</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%232468e8'/%3E%3Cstop offset='1' stop-color='%23098bb3'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='9' fill='url%28%23g%29'/%3E%3Cg fill='none' stroke='white' stroke-width='2' stroke-linecap='round'%3E%3Cellipse cx='16' cy='10' rx='7' ry='2.8'/%3E%3Cpath d='M9 10v12c0 1.5 3.1 2.8 7 2.8s7-1.3 7-2.8V10M9 16c0 1.5 3.1 2.8 7 2.8s7-1.3 7-2.8'/%3E%3C/g%3E%3C/svg%3E">
   <link rel="apple-touch-icon" href="icons/icon-180.png">
-  <link rel="stylesheet" href="css/app.css?v=783d212a0daf">
+  <link rel="stylesheet" href="css/app.css?v=9184220b5ffa">
   <!-- Тема и палитра — сразу, до отрисовки страницы, чтобы цвета не «мигали» при загрузке (дальше ими управляет js/app/app.js) -->
   <script>
     (function () {
@@ -41,23 +41,24 @@
   <noscript>Для работы курса нужен включённый JavaScript.</noscript>
 
   <!-- Движок T-SQL и учебная база -->
-  <script src="js/engine/tsql-core.js?v=783d212a0daf"></script>
-  <script src="js/engine/tsql-parser.js?v=783d212a0daf"></script>
-  <script src="js/engine/tsql-funcs.js?v=783d212a0daf"></script>
-  <script src="js/engine/tsql-exec.js?v=783d212a0daf"></script>
-  <script src="js/engine/bankdb.js?v=783d212a0daf"></script>
-  <script src="js/engine/packs.js?v=783d212a0daf"></script>
+  <script src="js/engine/tsql-core.js?v=9184220b5ffa"></script>
+  <script src="js/engine/tsql-parser.js?v=9184220b5ffa"></script>
+  <script src="js/engine/tsql-funcs.js?v=9184220b5ffa"></script>
+  <script src="js/engine/tsql-exec.js?v=9184220b5ffa"></script>
+  <script src="js/engine/bankdb.js?v=9184220b5ffa"></script>
+  <script src="js/engine/packs.js?v=9184220b5ffa"></script>
   <!-- Настройки курса -->
-  <script src="content/course.js?v=783d212a0daf"></script>
+  <script src="content/course.js?v=9184220b5ffa"></script>
   <script>
     // Последовательная загрузка модулей курса и приложения
     (function () {
       // Версия файлов (ставит tools/build-pwa.js): после обновления сайта браузер не смешает новые файлы со старыми из своего кэша
-      var VER = '?v=783d212a0daf';
+      var VER = '?v=9184220b5ffa';
       var files = COURSE.moduleFiles.map(function (f) { return 'content/modules/' + f; })
-        .concat(['content/trainer.js', 'content/cheatsheet.js', 'content/guide.js', 'content/games.js', '?schemas/index.js',
+        .concat(['content/trainer.js', 'content/cheatsheet.js', 'content/guide.js', 'content/games.js', 'content/changelog.js',
+          'js/app/scenekit.js', 'content/scenes/modules.js', 'content/scenes/lessons-1.js', 'content/scenes/lessons-2.js', 'content/scenes/packs.js', '?schemas/index.js',
           'js/app/util.js', 'js/app/icons.js', 'js/app/bg.js', 'js/app/storage.js', 'js/app/registry.js', 'js/app/editor.js', 'js/app/datagrid.js', 'js/app/grid.js',
-          'js/app/checker.js', 'js/app/widgets.js', 'js/app/app.js', 'js/app/schemapanel.js', 'js/app/erd.js', 'js/app/pages.js', 'js/app/packpages.js', 'js/app/gamecore.js', 'js/app/games.js', 'js/app/pwa.js', 'js/app/guide.js']);
+          'js/app/checker.js', 'js/app/widgets.js', 'js/app/app.js', 'js/app/version.js', 'js/app/schemapanel.js', 'js/app/erd.js', 'js/app/pages.js', 'js/app/packpages.js', 'js/app/gamecore.js', 'js/app/games.js', 'js/app/scenes.js', 'js/app/pwa.js', 'js/app/guide.js']);
       var failed = [];
       function next(i) {
         if (i >= files.length) {
