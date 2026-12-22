@@ -41,6 +41,8 @@ jobs:
 
       - name: Игры — запросы, ответы и кроссворды
         run: node tools/validate-games.js
+      - name: Проверка анимаций
+        run: node tools/validate-scenes.js
 
       - name: Пересобрать schemas/index.js
         run: node tools/build-index.js

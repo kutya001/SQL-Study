@@ -266,6 +266,7 @@
     page.appendChild(h('div.crumbs', h('a', { href: '#/home' }, 'Курс'), packCrumb(m.pack), ' › Модуль ' + m.num));
     page.appendChild(h('div.mod-hero', { 'data-guide': 'mod-hero' }, h('span.mod-num.big', String(m.num)), h('div', h('h1', m.title), richHtml(m.goal || m.short || ''))));
     page.appendChild(h('div.pbar.big', h('div', { style: { width: ms.pct + '%' } })));
+    var sm = G.Scenes && G.Scenes.moduleCard(m, ms); if (sm) page.appendChild(sm);
     var list = h('div.lesson-list', { 'data-guide': 'lessons' });
     m.lessons.forEach(function (l, i) {
       var st = A.lessonState(l);
@@ -311,6 +312,7 @@
       rec.step = idx; A.save();
       trainRefresh = null;
       U.clear(dots); U.clear(body); U.clear(nav);
+      var sb = G.Scenes && G.Scenes.lessonButton(l); if (sb) dots.appendChild(sb);   // анимация доступна с любого шага; шагом урока не считается
       for (var i = 0; i < total; i++) {
         (function (i) {
           var s = l.steps[i];
@@ -320,6 +322,7 @@
       }
       if (idx < l.steps.length) {
         var s = l.steps[idx];
+        var sv = idx === 0 && G.Scenes && G.Scenes.lessonCard(l); if (sv) body.appendChild(sv);
         if (s.title) body.appendChild(h('h2.step-title', s.title));
         switch (s.t) {
           case 'text': body.appendChild(richHtml(s.html)); break;

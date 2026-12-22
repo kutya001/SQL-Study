@@ -1,6 +1,6 @@
 /* Собрано tools/build-pwa.js — не правьте вручную.
    Хранит копию файлов курса для работы без интернета. Прогресс учеников (localStorage, IndexedDB) не трогает. */
-var PREFIX = 'sqlkurs-files-', CACHE = PREFIX + '783d212a0daf';
+var PREFIX = 'sqlkurs-files-', CACHE = PREFIX + '5005bf369532';
 var FILES = [
   "index.html",
   "manifest.webmanifest",
@@ -20,6 +20,8 @@ var FILES = [
   "js/app/pages.js",
   "js/app/pwa.js",
   "js/app/registry.js",
+  "js/app/scenekit.js",
+  "js/app/scenes.js",
   "js/app/schemapanel.js",
   "js/app/storage.js",
   "js/app/util.js",
@@ -48,6 +50,10 @@ var FILES = [
   "content/modules/m12-cte-temp.js",
   "content/modules/m13-okna.js",
   "content/modules/m14-otchety.js",
+  "content/scenes/lessons-1.js",
+  "content/scenes/lessons-2.js",
+  "content/scenes/modules.js",
+  "content/scenes/packs.js",
   "content/trainer.js",
   "icons/icon-180.png",
   "icons/icon-192.png",

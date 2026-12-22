@@ -250,6 +250,7 @@
     { href: '#/home', title: 'Курс', icon: 'course', re: /^#\/(home|m|l|hw|set)\b/ },
     { href: '#/trainer', title: 'Тренажёр', icon: 'target', re: /^#\/(trainer|t)\b/ },
     { href: '#/games', title: 'Игры', icon: 'gamepad', re: /^#\/(games|play)\b/ },
+    { href: '#/anim', title: 'Анимации', icon: 'film', re: /^#\/anim\b/ },
     { href: '#/sandbox', title: 'Песочница', icon: 'terminal', re: /^#\/sandbox\b/ },
     { href: '#/schema', title: 'Схема', icon: 'schema', re: /^#\/schema\b/ },
     { href: '#/packs', title: 'Базы', icon: 'database', re: /^#\/packs\b/ },
@@ -265,7 +266,7 @@
     { href: '#/home', title: 'Курс', icon: 'course', re: NAV[0].re },
     { href: '#/trainer', title: 'Тренажёр', icon: 'target', re: NAV[1].re },
     { href: '#/games', title: 'Игры', icon: 'gamepad', re: NAV[2].re },
-    { href: '#/sandbox', title: 'Песочница', icon: 'terminal', re: NAV[3].re },
+    { href: '#/sandbox', title: 'Песочница', icon: 'terminal', re: NAV[4].re },
     { href: '#/profile', title: 'Профиль', icon: 'user', re: NAV2[2].re }
   ];
   function isMobile() { return window.innerWidth < 1024; }
@@ -313,9 +314,9 @@
         h('button.icon-btn.side-close', { title: 'Закрыть меню', 'aria-label': 'Закрыть меню', onclick: A.closeDrawer }, I('x'))));
       side.appendChild(h('div.side-scroll',
         h('div.side-cap', 'Учёба'),
-        h('nav.side-nav', { 'data-guide': 'nav-study' }, NAV.slice(0, 4).map(function (x) { return navItem(x, route); })),
+        h('nav.side-nav', { 'data-guide': 'nav-study' }, NAV.slice(0, 5).map(function (x) { return navItem(x, route); })),
         h('div.side-cap', 'Данные'),
-        h('nav.side-nav', { 'data-guide': 'nav-data' }, NAV.slice(4).map(function (x) { return navItem(x, route); })),
+        h('nav.side-nav', { 'data-guide': 'nav-data' }, NAV.slice(5).map(function (x) { return navItem(x, route); })),
         h('div.side-cap', 'Вы'),
         h('nav.side-nav', { 'data-guide': 'nav-me' }, NAV2.map(function (x) { return navItem(x, route); }))));
       side.appendChild(h('div.side-foot',

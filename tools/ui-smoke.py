@@ -239,7 +239,9 @@ async def games(browser, url, tag, errors, phone):
         await click('.gp-go'); await pg.wait_for_timeout(20)
     await ended('разминка')
     await pg.evaluate("App.go('#/play/cards/m01')"); await pg.wait_for_timeout(100)
-    for _ in range(8): await pg.evaluate("Games.cur && Games.cur.solve()"); await pg.wait_for_timeout(260)
+    for _ in range(24):   # на загруженной машине карточка переворачивается дольше
+        if await pg.locator('.gp-end').count(): break
+        await pg.evaluate("Games.cur && Games.cur.solve()"); await pg.wait_for_timeout(260)
     await ended('карточки')
     await pg.evaluate("Games.blitzSec = 2; App.go('#/play/blitz')"); await pg.wait_for_timeout(100)
     for _ in range(6): await pg.evaluate("Games.cur && Games.cur.solve()")
@@ -295,6 +297,60 @@ async def pwa(browser, url, tag, errors):
     assert await pg.evaluate("App.user.xp") == 55 and await pg.evaluate("Packs.all().length") >= 4, f'{tag}: без сети курс не открылся полностью'
     print(f'  {tag}: без интернета курс открывается, прогресс на месте'); await ctx.close()
 
+# Анимации: все сцены, варианты и кадры помещаются на экран, вопросы и кнопки работают, прогресс не меняется
+SCENES_JS = r'''async () => {
+ const out=[]; let n=0; const W=document.documentElement.clientWidth;
+ for (const kind of ['modules','lessons']) for (const id of Object.keys(SCENES[kind])) {
+  const sc=SCENES[kind][id]; let combos=[{}];
+  Object.keys(sc.params||{}).forEach(k=>{combos=combos.flatMap(c=>SceneKit.options(sc.params[k]).map(o=>({...c,[k]:o[1]})));});
+  U.closeModals(); Scenes.open(kind,id); const root=document.querySelector('.sc-modal .sc'), s=root.scene, st=root.querySelector('.sc-stage');
+  for (const c of combos){ for(const k in c) s.set(k,c[k]);
+   for(let i=0;i<s.count();i++){ s.go(i); n++; const w=id+' '+JSON.stringify(c)+' #'+(i+1), b=root.getBoundingClientRect();
+     root.querySelectorAll('.sc-chip,.sc-cell,.sc-pt span,.sc-tick span,.sc-span span,.sc-big').forEach(e=>{const r=e.getBoundingClientRect(); if(r.right>b.right+2||r.left<b.left-2) out.push(w+' за краем: '+e.textContent);});
+     const L=[...root.querySelectorAll('.sc-pt span,.sc-span span')].map(e=>[e.textContent,e.getBoundingClientRect()]);
+     L.forEach((a,x)=>L.slice(x+1).forEach(q=>{ if(a[1].left<q[1].right-1&&q[1].left<a[1].right-1&&a[1].top<q[1].bottom-2&&q[1].top<a[1].bottom-2) out.push(w+' наезд: '+a[0]+' / '+q[0]); }));
+     if(st.offsetHeight>parseFloat(st.style.minHeight)+1) out.push(w+' сцена выросла '+st.offsetHeight+'>'+st.style.minHeight);
+   }}}
+ U.closeModals(); return [n,out]; }'''
+async def scenes(browser, url, tag, errors, phone):
+    size = {'viewport': {'width': 360, 'height': 740}, 'is_mobile': True, 'has_touch': True} if phone else {'viewport': {'width': 1300, 'height': 900}}
+    ctx = await browser.new_context(**size); pg = await ctx.new_page()
+    pg.on('pageerror', lambda e: errors.append(f'{tag}: {e}'))
+    await pg.goto(url); await pg.wait_for_timeout(700)
+    await pg.get_by_text('Хранить в браузере', exact=True).click(); await pg.wait_for_timeout(300)
+    await pg.fill('input[placeholder^="Фамилия и имя"]', 'Анимации Проверка')
+    await pg.get_by_text('Создать и начать').click(); await pg.wait_for_timeout(700)
+    await pg.evaluate("App.user.lessons['m03l1'] = { visited: true, step: 0 }; App.afterProgress(); App.save()")
+    before = await pg.evaluate(COURSE_PART)
+    # живой показ: вопрос с выбором строк, вопрос с вариантами, показ подряд, клавиатура
+    await pg.evaluate("Scenes.open('lessons', 'm03l1')"); await pg.locator('.sc-modal .sc-next').click()
+    for i in (0, 2, 5): await pg.locator('.sc-modal tr.can').nth(i).click()   # 300, 700 и 500 — больше 250
+    await pg.locator('.sc-modal .sc-check').click(); await pg.wait_for_timeout(900)
+    assert await pg.locator('.sc-modal .sc-fb.ok').count() == 1, f'{tag}: верный выбор строк не засчитан'
+    await pg.evaluate("U.closeModals(); Scenes.open('lessons', 'm09l1')"); await pg.locator('.sc-modal .sc-next').click()
+    await pg.locator('.sc-modal .sc-an', has_text='Все 5').click(); await pg.wait_for_timeout(1500)
+    assert await pg.locator('.sc-modal .sc-links path').count() == 5 and await pg.locator('.sc-modal .sc-fb.ok').count() == 1, f'{tag}: линии JOIN не нарисованы'
+    await pg.keyboard.press('Escape'); await pg.evaluate("Scenes.open('lessons', 'm13l1')")
+    await pg.locator('.sc-modal [title^="Смотреть подряд"]').click(); await pg.wait_for_timeout(1200)
+    assert await pg.locator('.sc-modal .sc-ans').count() == 1, f'{tag}: показ подряд не дошёл до вопроса'
+    await pg.keyboard.press('ArrowRight'); await pg.wait_for_timeout(300)
+    assert await pg.evaluate("document.querySelector('.sc-modal .sc').scene.at()") == 1, f'{tag}: стрелка не листает кадры'
+    await pg.evaluate("U.closeModals()"); await pg.wait_for_timeout(900)
+    await pg.emulate_media(reduced_motion='reduce')
+    n, out = await pg.evaluate(SCENES_JS)
+    assert n > 800 and not out, f'{tag}: кадры с замечаниями: {out[:6]}'
+    # страницы: урок открывается с того же шага, кнопка анимации есть на каждом шаге, общий список
+    await pg.evaluate("App.go('#/m/m03')"); await pg.wait_for_timeout(300)
+    assert await pg.locator('.sc-fold[open] .sc, .sc-launch').count() == 1, f'{tag}: на странице модуля нет анимации'
+    await pg.evaluate("App.go('#/l/m03/1')"); await pg.wait_for_timeout(300)
+    assert await pg.locator('.lesson-body .sc, .lesson-body .sc-launch').count() == 1 and await pg.locator('.sdot.active').inner_text() == '1', f'{tag}: анимация на первом шаге урока'
+    await pg.evaluate("App.go('#/anim')"); await pg.wait_for_timeout(300)
+    assert await pg.locator('.sc-card').count() >= 56, f'{tag}: в списке не все анимации'
+    assert await pg.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), f'{tag}: страница шире экрана'
+    await pg.evaluate("App.afterProgress()")
+    assert await pg.evaluate(COURSE_PART) == before, f'{tag}: анимации изменили прогресс уроков'
+    print(f'  {tag}: {n} кадров, вопросы и показ работают, прогресс не тронут'); await ctx.close()
+
 async def main():
     errors = []
     srv = subprocess.Popen([sys.executable, '-m', 'http.server', str(PORT), '--bind', '127.0.0.2', '-d', str(ROOT)],
@@ -311,6 +367,8 @@ async def main():
             await games(browser, ROOT.as_uri() + '/index.html', 'игры, телефон', errors, True)
             await guide(browser, ROOT.as_uri() + '/index.html', 'подсказки, компьютер', errors, False)
             await guide(browser, ROOT.as_uri() + '/index.html', 'подсказки, телефон', errors, True)
+            await scenes(browser, ROOT.as_uri() + '/index.html', 'анимации, компьютер', errors, False)
+            await scenes(browser, ROOT.as_uri() + '/index.html', 'анимации, телефон', errors, True)
             await browser.close()
     finally:
         srv.terminate()
