@@ -17,7 +17,7 @@
   function norm(v, kind, disp) {
     if (v === null || v === undefined) return '∅';
     if (NUM[kind]) return 'n' + (Math.round(Number(v) * 1e6) / 1e6);
-    if (kind === 'date' || kind === 'datetime') return 'd' + v;
+    if (kind === 'date' || kind === 'datetime' || kind === 'time') return 'd' + v;
     if (typeof disp === 'string' && /^-?\d+(\.\d+)?$/.test(disp.trim())) return 'n' + (Math.round(parseFloat(disp) * 1e6) / 1e6);
     return 's' + String(disp);
   }
@@ -29,6 +29,17 @@
   function showRow(rs, i) {
     return '(' + rs.rows[i].map(function (v) { return v === null ? 'NULL' : v; }).join(', ') + ')';
   }
+
+  // Какие строки лишние и каких не хватает (для окна «Где расхождение»)
+  C.diff = function (user, exp) {
+    function key(r) { return r.join('\u0001'); }
+    var uk = rowKeys(user).map(key), ek = rowKeys(exp).map(key), c = {}, out = { extra: [], missing: [] };
+    ek.forEach(function (k) { c[k] = (c[k] || 0) + 1; });
+    uk.forEach(function (k, i) { if (c[k]) c[k]--; else out.extra.push(user.rows[i]); });
+    c = {}; uk.forEach(function (k) { c[k] = (c[k] || 0) + 1; });
+    ek.forEach(function (k, i) { if (c[k]) c[k]--; else out.missing.push(exp.rows[i]); });
+    return out;
+  };
 
   C.compare = function (user, exp, spec) {
     spec = spec || {};

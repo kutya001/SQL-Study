@@ -9,6 +9,7 @@ const r = f => require(path.join(ROOT, f));
 const C = globalThis.COURSE;
 C.moduleFiles.forEach(f => r('content/modules/' + f));
 r('content/trainer.js');
+r('content/exam.js');
 globalThis.Store = { readSchemas: async () => [], localPacks: async () => ({}) };
 r('js/app/checker.js');
 r('js/app/registry.js');

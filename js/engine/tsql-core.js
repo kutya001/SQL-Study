@@ -23,8 +23,8 @@
   T.err = err;
 
   /* ---------------- Типы ----------------
-     kind: int | decimal | float | str | date | datetime | bit | null | guid
-     decimal: p, s ; str: len (-1 = max), n (nvarchar) ; int: sub (tinyint/smallint/int/bigint)
+     kind: int | decimal | float | str | date | datetime | time | bit | null | guid
+     decimal: p, s ; time: s (знаков после секунды, 0–7) ; str: len (-1 = max), n (nvarchar) ; int: sub (tinyint/smallint/int/bigint)
   */
   var TY = {
     int: function (sub) { return { kind: 'int', sub: sub || 'int' }; },
@@ -33,6 +33,7 @@
     str: function (len, n) { return { kind: 'str', len: len == null ? 30 : len, n: !!n }; },
     date: function () { return { kind: 'date' }; },
     datetime: function () { return { kind: 'datetime' }; },
+    time: function (s) { return { kind: 'time', s: s == null ? 7 : s }; },
     bit: function () { return { kind: 'bit' }; },
     nul: function () { return { kind: 'null' }; },
     guid: function () { return { kind: 'guid' }; }
@@ -47,6 +48,7 @@
       case 'str': return t.n ? 'nvarchar' : 'varchar';
       case 'date': return 'date';
       case 'datetime': return 'datetime';
+      case 'time': return 'time';
       case 'bit': return 'bit';
       case 'guid': return 'uniqueidentifier';
       default: return 'int';
@@ -57,6 +59,7 @@
     switch (t.kind) {
       case 'decimal': return 'decimal(' + t.p + ',' + t.s + ')';
       case 'str': return (t.n ? 'nvarchar' : 'varchar') + '(' + (t.len < 0 ? 'max' : t.len) + ')';
+      case 'time': return 'time(' + t.s + ')';
       default: return typeName(t);
     }
   }
@@ -81,7 +84,7 @@
   T.capDec = capDec;
 
   // Приоритет типов (выше = сильнее)
-  var PREC = { 'null': 0, guid: 1, str: 2, bit: 3, int: 4, decimal: 5, float: 6, date: 7, datetime: 8 };
+  var PREC = { 'null': 0, guid: 1, str: 2, bit: 3, int: 4, decimal: 5, float: 6, time: 7, date: 8, datetime: 9 };
   function strongerType(a, b) {
     if (a.kind === 'null') return b;
     if (b.kind === 'null') return a;
@@ -100,11 +103,12 @@
       var ip = Math.max(da.p - da.s, db.p - db.s);
       return capDec(ip + s, s);
     }
+    if (a.kind === 'time' && b.kind === 'time') return a.s >= b.s ? a : b;
     return PREC[a.kind] >= PREC[b.kind] ? a : b;
   }
   T.strongerType = strongerType;
   T.isNum = function (t) { return t.kind === 'int' || t.kind === 'decimal' || t.kind === 'float' || t.kind === 'bit'; };
-  T.isDateT = function (t) { return t.kind === 'date' || t.kind === 'datetime'; };
+  T.isDateT = function (t) { return t.kind === 'date' || t.kind === 'datetime' || t.kind === 'time'; };
 
   /* ---------------- Числа ---------------- */
   function roundHalfAway(x, s) {
@@ -141,7 +145,8 @@
   }
 
   /* ---------------- Даты ----------------
-     Значения date/datetime храним как миллисекунды от 1970-01-01 UTC.
+     Значения date/datetime храним как миллисекунды от 1970-01-01 UTC. Время (time) — так же, на условной дате 1900-01-01:
+     поэтому DATEPART, сравнение и перевод в datetime работают с ним без особых случаев.
   */
   var DAY = 86400000;
   function mkDate(y, m, d, hh, mi, ss, ms) { return Date.UTC(y, m - 1, d, hh || 0, mi || 0, ss || 0, ms || 0); }
@@ -170,6 +175,13 @@
   function fmtDate(v) { var p = dparts(v); return p4(p.y) + '-' + p2(p.m) + '-' + p2(p.d); }
   function fmtDateTime(v) { var p = dparts(v); return p4(p.y) + '-' + p2(p.m) + '-' + p2(p.d) + ' ' + p2(p.hh) + ':' + p2(p.mi) + ':' + p2(p.ss) + '.' + p3(p.ms); }
   T.fmtDate = fmtDate; T.fmtDateTime = fmtDateTime;
+  function fmtTime(v, s) { var p = dparts(v); return p2(p.hh) + ':' + p2(p.mi) + ':' + p2(p.ss) + (s ? '.' + (p3(p.ms) + '0000').slice(0, s) : ''); }
+  // дата-время → время: дата отбрасывается, доли секунды округляются до s знаков (после 23:59:59.9 — снова полночь)
+  function toTime(v, s) {
+    var t = ((v % DAY) + DAY) % DAY, q = s < 3 ? Math.pow(10, 3 - s) : 1;
+    return mkDate(1900, 1, 1) + Math.round(t / q) * q % DAY;
+  }
+  T.toTime = toTime;
   function style0(v) {
     var p = dparts(v);
     var h = p.hh % 12; if (h === 0) h = 12;
@@ -340,6 +352,7 @@
       case 'float': return fmtFloat(v);
       case 'date': return fmtDate(v);
       case 'datetime': return fmtDateTime(v);
+      case 'time': return fmtTime(v, t.s);
       default: return String(v);
     }
   }
@@ -352,6 +365,7 @@
     if (v === null || v === undefined) return null;
     opts = opts || {};
     var fk = from.kind, tk = to.kind;
+    if (fk === 'time' && tk !== 'time' && tk !== 'str' && tk !== 'datetime') throw err(529, 'Явное преобразование из типа данных time в ' + typeName(to) + ' не разрешено.');
     try {
       switch (tk) {
         case 'str': {
@@ -365,6 +379,7 @@
             else s = fmtFloat(v);
           }
           else if (fk === 'date' || fk === 'datetime') s = dateToStyle(v, fk, opts.style == null ? null : opts.style);
+          else if (fk === 'time') s = opts.style === 0 || opts.style === 100 ? style0(v).slice(-7).trim() : /^(8|20|24|108|120)$/.test(opts.style) ? fmtTime(v, 0) : fmtTime(v, from.s);
           else s = String(v);
           if (to.len >= 0 && s.length > to.len) {
             if (fk === 'int' || fk === 'decimal' || fk === 'float') {
@@ -430,11 +445,18 @@
             if (tk === 'date') return Math.floor(v / DAY) * DAY;
             return v;
           }
+          if (fk === 'time') return v;
           if (fk === 'int' || fk === 'decimal' || fk === 'float') {
             if (tk === 'date') throw err(529, 'Явное преобразование из типа данных ' + typeName(from) + ' в date не разрешено.');
             return mkDate(1900, 1, 1) + Math.round(Number(v) * DAY);
           }
           throw err(529, 'Явное преобразование не разрешено.');
+        }
+        case 'time': {
+          if (fk === 'time' || fk === 'datetime') return toTime(v, to.s);
+          if (fk !== 'str') throw err(529, 'Явное преобразование из типа данных ' + typeName(from) + ' в time не разрешено.');
+          try { return toTime(parseDateStr(v, 'datetime', opts.settings, opts.style), to.s); }
+          catch (e2) { throw e2.number === 242 ? err(241, 'Ошибка преобразования даты или времени из символьной строки.') : e2; }
         }
         case 'guid': return String(v);
         default: return v;
@@ -450,6 +472,8 @@
   function implicitOk(from, to) {
     var f = from.kind, t = to.kind;
     if (f === 'null' || f === t) return true;
+    if (f === 'time') return t === 'str' || t === 'datetime';
+    if (t === 'time') return f === 'str' || f === 'datetime';
     if (f === 'date' && (t === 'int' || t === 'decimal' || t === 'float' || t === 'bit')) return false;
     if (t === 'date' && (f === 'int' || f === 'decimal' || f === 'float' || f === 'bit')) return false;
     if (f === 'datetime' && (t === 'int' || t === 'decimal' || t === 'bit')) return false;

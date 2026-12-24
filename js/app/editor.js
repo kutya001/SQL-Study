@@ -5,11 +5,20 @@
 (function (G) {
   'use strict';
   var U = G.U, h = U.h;
-  var KW = 'SELECT FROM WHERE AND OR NOT IN IS NULL LIKE BETWEEN AS ORDER BY GROUP HAVING TOP DISTINCT JOIN INNER LEFT RIGHT FULL OUTER CROSS APPLY ON UNION ALL EXCEPT INTERSECT CASE WHEN THEN ELSE END WITH ASC DESC OFFSET ROWS ROW FETCH NEXT ONLY PERCENT TIES EXISTS INTO DECLARE SET OVER PARTITION RANGE UNBOUNDED PRECEDING FOLLOWING CURRENT ROLLUP CUBE GROUPING SETS WITHIN OPTION MAXRECURSION DROP TABLE IF ANY SOME ESCAPE NOLOCK GO LANGUAGE DATEFIRST DATEFORMAT USE'.split(' ');
-  var FUNCS = 'COUNT SUM AVG MIN MAX STRING_AGG ROW_NUMBER RANK DENSE_RANK NTILE LAG LEAD FIRST_VALUE LAST_VALUE PERCENT_RANK CUME_DIST PERCENTILE_CONT PERCENTILE_DISC CAST CONVERT TRY_CAST TRY_CONVERT ISNULL COALESCE NULLIF IIF CHOOSE LEN UPPER LOWER LTRIM RTRIM TRIM LEFT RIGHT SUBSTRING CHARINDEX PATINDEX REPLACE REPLICATE REVERSE CONCAT CONCAT_WS FORMAT STUFF SPACE ROUND CEILING FLOOR ABS POWER SQRT SIGN GETDATE SYSDATETIME YEAR MONTH DAY DATEPART DATENAME DATEADD DATEDIFF EOMONTH DATEFROMPARTS DATETRUNC ISDATE ISNUMERIC GREATEST LEAST NEWID GENERATE_SERIES COUNT_BIG GROUPING DB_NAME'.split(' ');
+  var KW = 'SELECT FROM WHERE AND OR NOT IN IS NULL LIKE BETWEEN AS ORDER BY GROUP HAVING TOP DISTINCT JOIN INNER LEFT RIGHT FULL OUTER CROSS APPLY ON UNION ALL EXCEPT INTERSECT CASE WHEN THEN ELSE END WITH ASC DESC OFFSET ROWS ROW FETCH NEXT ONLY PERCENT TIES EXISTS INTO DECLARE SET OVER PARTITION RANGE UNBOUNDED PRECEDING FOLLOWING CURRENT ROLLUP CUBE GROUPING SETS WITHIN OPTION MAXRECURSION DROP TABLE IF ANY SOME ESCAPE NOLOCK GO LANGUAGE DATEFIRST DATEFORMAT USE VALUES PIVOT UNPIVOT FOR INFORMATION_SCHEMA'.split(' ');
+  var FUNCS = 'COUNT SUM AVG MIN MAX STRING_AGG ROW_NUMBER RANK DENSE_RANK NTILE LAG LEAD FIRST_VALUE LAST_VALUE PERCENT_RANK CUME_DIST PERCENTILE_CONT PERCENTILE_DISC CAST CONVERT TRY_CAST TRY_CONVERT ISNULL COALESCE NULLIF IIF CHOOSE LEN UPPER LOWER LTRIM RTRIM TRIM LEFT RIGHT SUBSTRING CHARINDEX PATINDEX REPLACE TRANSLATE REPLICATE REVERSE CONCAT CONCAT_WS FORMAT STUFF SPACE ROUND CEILING FLOOR ABS POWER SQRT SIGN GETDATE SYSDATETIME YEAR MONTH DAY DATEPART DATENAME DATEADD DATEDIFF EOMONTH DATEFROMPARTS DATETRUNC ISDATE ISNUMERIC GREATEST LEAST NEWID GENERATE_SERIES COUNT_BIG GROUPING DB_NAME'.split(' ');
   var KWSET = {}; KW.forEach(function (k) { KWSET[k] = 1; });
   var FNSET = {}; FUNCS.forEach(function (k) { FNSET[k] = 1; });
-  var TYPES = { INT: 1, BIGINT: 1, SMALLINT: 1, TINYINT: 1, DECIMAL: 1, NUMERIC: 1, MONEY: 1, FLOAT: 1, REAL: 1, VARCHAR: 1, NVARCHAR: 1, CHAR: 1, NCHAR: 1, DATE: 1, DATETIME: 1, DATETIME2: 1, BIT: 1, MAX: 1 };
+  var TYPES = { INT: 1, BIGINT: 1, SMALLINT: 1, TINYINT: 1, DECIMAL: 1, NUMERIC: 1, MONEY: 1, FLOAT: 1, REAL: 1, VARCHAR: 1, NVARCHAR: 1, CHAR: 1, NCHAR: 1, DATE: 1, TIME: 1, DATETIME: 1, DATETIME2: 1, BIT: 1, MAX: 1 };
+
+  // служебные списки таблиц и столбцов: что подсказать после «INFORMATION_SCHEMA.» и «sys.»
+  var SYS = {
+    'information_schema.tables': 'TABLE_CATALOG TABLE_SCHEMA TABLE_NAME TABLE_TYPE',
+    'information_schema.columns': 'TABLE_CATALOG TABLE_SCHEMA TABLE_NAME COLUMN_NAME ORDINAL_POSITION IS_NULLABLE DATA_TYPE CHARACTER_MAXIMUM_LENGTH NUMERIC_PRECISION NUMERIC_SCALE',
+    'sys.tables': 'name object_id schema_id type type_desc',
+    'sys.columns': 'object_id name column_id max_length precision scale is_nullable'
+  };
+  Object.keys(SYS).forEach(function (k) { SYS[k] = SYS[k].split(' ').map(function (c) { return { name: c, type: 'служебный список', desc: k.split('.')[1].toUpperCase() }; }); });
 
   function highlight(src) {
     var out = '', re = /(--[^\n]*)|(\/\*[\s\S]*?(?:\*\/|$))|(N?'(?:[^']|'')*(?:'|$))|(\[[^\]\n]*\]?)|(@@?\w+)|(#\w+)|(\b\d+(?:\.\d+)?\b)|([A-Za-zА-Яа-яЁё_][\wА-Яа-яЁё]*)|([\s\S])/g, m;
@@ -102,6 +111,8 @@
         var re = new RegExp('(?:FROM|JOIN|APPLY)\\s+(?:\\w+\\.(?:dbo)?\\.|dbo\\.)?\\[?(\\w+)\\]?\\s+(?:AS\\s+)?' + alias + '\\b', 'i');
         var m = re.exec(ta.value);
         if (m) return m[1];
+        m = new RegExp('((?:INFORMATION_SCHEMA|sys)\\.(?:TABLES|COLUMNS))\\s+(?:AS\\s+)?' + alias + '\\b', 'i').exec(ta.value);
+        if (m) return m[1];
         if (sw.cols[alias.toLowerCase()]) return alias;
         return null;
       }
@@ -113,11 +124,15 @@
         var lineStart = before.lastIndexOf('\n') + 1, line = before.slice(lineStart);
         if (/--/.test(line) || ((line.match(/'/g) || []).length % 2 === 1)) return closePop();
         var m = /([A-Za-zА-Яа-я_][\wА-Яа-я]*)\.([\w]*)$/.exec(before);
-        var cand = [];
-        if (m) {
+        var cand = [], sysOwner = m && /^(?:information_schema|sys)$/i.test(m[1]);
+        if (sysOwner) {
+          cand = ['TABLES', 'COLUMNS'].filter(function (t) { return t.indexOf(m[2].toUpperCase()) === 0; }).map(function (t) { return { t: /^sys$/i.test(m[1]) ? t.toLowerCase() : t, k: 'служебный список' }; });
+          wordStart = pos - m[2].length;
+          if (cand.length === 1 && cand[0].t.toLowerCase() === m[2].toLowerCase()) return closePop();
+        } else if (m) {
           var tbl = aliasTable(m[1]);
           if (!tbl) return closePop();
-          var cols = sw.cols[tbl.toLowerCase()] || [];
+          var cols = sw.cols[tbl.toLowerCase()] || SYS[tbl.toLowerCase()] || [];
           var pref = m[2].toLowerCase();
           cand = cols.filter(function (c) { return c.name.toLowerCase().indexOf(pref) === 0; }).map(function (c) { return { t: c.name, k: 'столбец', d: c.type + ' · ' + c.desc }; });
           wordStart = pos - m[2].length;
@@ -128,6 +143,10 @@
           wordStart = pos - w[1].length;
           sw.tables.forEach(function (t) { if (t.toLowerCase().indexOf(p) === 0) cand.push({ t: t, k: 'таблица' }); });
           Object.keys(sw.allCols).forEach(function (c) { if (c.toLowerCase().indexOf(p) === 0) cand.push({ t: c, k: 'столбец', d: sw.allCols[c] }); });
+          Object.keys(SYS).forEach(function (k) {
+            if (ta.value.toLowerCase().indexOf(k) < 0) return;
+            SYS[k].forEach(function (c) { if (c.name.toLowerCase().indexOf(p) === 0 && !cand.some(function (x) { return x.t === c.name; })) cand.push({ t: c.name, k: 'столбец', d: k }); });
+          });
           KW.forEach(function (k) { if (k.toLowerCase().indexOf(p) === 0 && k.length > p.length) cand.push({ t: k, k: 'слово' }); });
           FUNCS.forEach(function (k) { if (k.toLowerCase().indexOf(p) === 0) cand.push({ t: k, k: 'функция' }); });
           if (cand.length === 1 && cand[0].t.toLowerCase() === p) return closePop();

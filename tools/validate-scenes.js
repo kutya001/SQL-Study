@@ -5,7 +5,7 @@ const path = require('path');
 const { loadAll } = require('./lib');
 const root = path.resolve(__dirname, '..'), { packs } = loadAll();
 require(path.join(root, 'js/app/scenekit.js'));
-['modules', 'lessons-1', 'lessons-2', 'packs'].forEach(f => require(path.join(root, 'content/scenes', f + '.js')));
+['modules', 'lessons-1', 'lessons-2', 'lessons-3', 'packs'].forEach(f => require(path.join(root, 'content/scenes', f + '.js')));
 const K = globalThis.SceneKit, S = globalThis.SCENES, errors = [];
 let scenes = 0, variants = 0, frames = 0, asks = 0;
 const err = (w, m) => errors.push(w + ' — ' + m), dup = a => a.find((x, i) => a.indexOf(x) !== i), bad = x => /undefined|NaN/.test(JSON.stringify(x));

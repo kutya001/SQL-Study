@@ -81,7 +81,7 @@
     opts = opts || {};
     U.clear(container);
     var tabs = h('div.res-tabs'), panes = h('div.res-panes');
-    container.appendChild(tabs); container.appendChild(panes);
+    var bar = h('div.res-bar', tabs); container.appendChild(bar); container.appendChild(panes);
     var list = [];
     function addTab(name, el, badge, tip) {
       var idx = list.length;
@@ -103,6 +103,8 @@
     if (res.error) msg.appendChild(errorBox(res.error));
     msg.appendChild(h('div.muted', 'Время выполнения: ' + res.timeMs + ' мс'));
     addTab('Сообщения', msg, null, 'Сообщения сервера: число строк, время выполнения, текст ошибки');
+    // «Показать в движении» — анимация этого же запроса (js/app/live.js)
+    if (opts.live && G.Live && !res.error && res.results.length) bar.appendChild(G.Live.button(opts.live.sql, opts.live.pack));
     if (opts.trace) addTab('Пошагово', traceView(res.trace), null, 'Как сервер выполнял запрос: FROM → WHERE → GROUP BY → SELECT → ORDER BY');
     select(opts.showTrace && opts.trace ? 2 : 0);
     return { select: select };

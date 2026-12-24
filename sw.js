@@ -1,6 +1,6 @@
 /* Собрано tools/build-pwa.js — не правьте вручную.
    Хранит копию файлов курса для работы без интернета. Прогресс учеников (localStorage, IndexedDB) не трогает. */
-var PREFIX = 'sqlkurs-files-', CACHE = PREFIX + '9184220b5ffa';
+var PREFIX = 'sqlkurs-files-', CACHE = PREFIX + 'ca655793c54e';
 var FILES = [
   "index.html",
   "manifest.webmanifest",
@@ -16,6 +16,7 @@ var FILES = [
   "js/app/grid.js",
   "js/app/guide.js",
   "js/app/icons.js",
+  "js/app/live.js",
   "js/app/packpages.js",
   "js/app/pages.js",
   "js/app/pwa.js",
@@ -24,6 +25,8 @@ var FILES = [
   "js/app/scenes.js",
   "js/app/schemapanel.js",
   "js/app/storage.js",
+  "js/app/study.js",
+  "js/app/team.js",
   "js/app/util.js",
   "js/app/version.js",
   "js/app/widgets.js",
@@ -36,6 +39,7 @@ var FILES = [
   "content/changelog.js",
   "content/cheatsheet.js",
   "content/course.js",
+  "content/exam.js",
   "content/games.js",
   "content/guide.js",
   "content/modules/m01-vvedenie.js",
@@ -52,8 +56,10 @@ var FILES = [
   "content/modules/m12-cte-temp.js",
   "content/modules/m13-okna.js",
   "content/modules/m14-otchety.js",
+  "content/modules/m15-baza-pivot.js",
   "content/scenes/lessons-1.js",
   "content/scenes/lessons-2.js",
+  "content/scenes/lessons-3.js",
   "content/scenes/modules.js",
   "content/scenes/packs.js",
   "content/trainer.js",

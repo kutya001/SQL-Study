@@ -196,7 +196,7 @@
 
   /* ---------------- Достижения ---------------- */
   A.achStats = function () {
-    var u = A.user, mods = A.packModules(A.pack('bank'));
+    var u = A.user, mods = A.packModules(A.pack('bank')).filter(function (m) { return !m.extra; });   // дополнительные модули на достижения не влияют
     var trTasks = A.trainerTasks();
     var trainerSolved = trTasks.filter(function (t) { return A.isDone(t.id); });
     var hwAll = 0, hwDone = 0;
@@ -209,6 +209,7 @@
       trainer: trainerSolved.length, trainerAll: trTasks.length,
       trainerLevel: function (lv) { return trainerSolved.filter(function (t) { return t.level === lv; }).length; },
       hwAll: hwAll, hwDone: hwDone, xp: u.xp, sandboxRuns: u.stats.sandboxRuns, persist: persist,
+      study: G.Study ? G.Study.stats() : { repeat: 0, exam: 0, passed: false },
       games: G.Games ? G.Games.stats() : { total: 0, blitz: 0, played: 0, perfect: 0, cross: 0, tests: 0, all: 0 }
     };
   };
@@ -251,6 +252,7 @@
     { href: '#/games', title: 'Игры', icon: 'gamepad', re: /^#\/(games|play)\b/ },
     { href: '#/anim', title: 'Анимации', icon: 'film', re: /^#\/anim\b/ },
     { href: '#/sandbox', title: 'Песочница', icon: 'terminal', re: /^#\/sandbox\b/ },
+    { href: '#/exam', title: 'Экзамен', icon: 'award', re: /^#\/exam\b/ },
     { href: '#/schema', title: 'Схема', icon: 'schema', re: /^#\/schema\b/ },
     { href: '#/packs', title: 'Базы', icon: 'database', re: /^#\/packs\b/ },
     { href: '#/cheat', title: 'Справочник', icon: 'book', re: /^#\/cheat\b/ }
@@ -261,6 +263,8 @@
     { href: '#/profile', title: 'Профиль', icon: 'user', re: /^#\/profile\b/ },
     { href: '#/help', title: 'Помощь', icon: 'help', re: /^#\/help\b/ }
   ];
+  // страницы без своего пункта меню: название для верхней панели
+  var MORE = [{ href: '#/repeat', title: 'Повторение', icon: 'refresh', re: /^#\/repeat\b/ }];
   var TABS = [
     { href: '#/home', title: 'Курс', icon: 'course', re: NAV[0].re },
     { href: '#/trainer', title: 'Тренажёр', icon: 'target', re: NAV[1].re },
@@ -273,7 +277,7 @@
   A.initials = initials;
   A.section = function (route) {
     route = route || location.hash || '#/home';
-    var all = NAV.concat(NAV2);
+    var all = NAV.concat(NAV2, MORE);
     for (var i = 0; i < all.length; i++) if (all[i].re.test(route)) return all[i];
     return null;
   };
@@ -313,9 +317,9 @@
         h('button.icon-btn.side-close', { title: 'Закрыть меню', 'aria-label': 'Закрыть меню', onclick: A.closeDrawer }, I('x'))));
       side.appendChild(h('div.side-scroll',
         h('div.side-cap', 'Учёба'),
-        h('nav.side-nav', { 'data-guide': 'nav-study' }, NAV.slice(0, 5).map(function (x) { return navItem(x, route); })),
+        h('nav.side-nav', { 'data-guide': 'nav-study' }, NAV.slice(0, 6).map(function (x) { return navItem(x, route); })),
         h('div.side-cap', 'Данные'),
-        h('nav.side-nav', { 'data-guide': 'nav-data' }, NAV.slice(5).map(function (x) { return navItem(x, route); })),
+        h('nav.side-nav', { 'data-guide': 'nav-data' }, NAV.slice(6).map(function (x) { return navItem(x, route); })),
         h('div.side-cap', 'Вы'),
         h('nav.side-nav', { 'data-guide': 'nav-me' }, NAV2.map(function (x) { return navItem(x, route); }))));
       side.appendChild(h('div.side-foot',
@@ -336,6 +340,7 @@
     top.appendChild(h('div.tb-right',
       h('span.pill.streak', { title: 'Дней подряд с занятиями', 'data-guide': 'streak' }, I('flame', 16), String(u.streak.days)),
       h('span.pill.xp', { 'data-guide': 'xp', title: r.name + ': ' + u.xp + ' XP' + (r.next ? ' (до следующего ранга — ' + (r.next - u.xp) + ')' : '') }, I('star', 16), String(u.xp)),
+      h('button.icon-btn.tb-search', { title: 'Поиск по курсу (Ctrl+K)', 'aria-label': 'Поиск по курсу', 'data-guide': 'search', onclick: function () { G.Study.search(); } }, I('search')),
       h('button.icon-btn.tb-wide', { 'data-guide': 'wide', title: wide ? 'Вернуть обычную ширину (по центру)' : 'Растянуть на всю ширину экрана', 'aria-label': 'Ширина интерфейса', 'aria-pressed': wide ? 'true' : 'false', onclick: A.toggleWide }, I(wide ? 'narrow' : 'widen')),
       h('button.icon-btn.tb-pal', { title: 'Оформление: тема и палитра', 'aria-label': 'Оформление', 'data-guide': 'appearance', onclick: A.showAppearance }, I('palette')),
       h('button.icon-btn.tb-help' + (G.Guide && G.Guide.isNew() ? '.has-new' : ''), { title: 'Помощь: экскурсия и подсказки по этой странице', 'aria-label': 'Помощь', 'data-guide': 'help', onclick: function () { if (G.Guide) G.Guide.menu(); } }, I('help')),
@@ -900,7 +905,7 @@
     page.appendChild(hero);
     if (G.Version) { var vc = G.Version.homeCard(); if (vc) page.appendChild(vc); }   // один раз после обновления
     if (G.PWA) { var pc = G.PWA.homeCard(); if (pc) page.appendChild(pc); }   // один раз: предложение установить курс как приложение
-    if (G.Games) { var gc = G.Games.homeCard(); if (gc) page.appendChild(gc); }
+    if (G.Games) { var gc = G.Games.homeCard(); if (gc) { page.appendChild(gc); if (G.Study) G.Study.homeTiles(gc); } }
     if (G.Guide) G.Guide.offer(page);   // при первом входе — предложение короткой экскурсии
     active.forEach(function (p) {
       var cnt = PF.counts(p);
@@ -1051,66 +1056,6 @@
           A.user = fresh; A.touchStreak(); A.save(); U.toast('Прогресс сброшен', 'ok'); A.go('#/home');
         }
       }, 'Сбросить прогресс')));
-  });
-
-  /* ================= Сводка по группе (для преподавателя) ================= */
-  A.route(/^#\/team$/, function (view) {
-    var page = h('div.page', h('h1', 'Сводка по группе'), h('div.intro-row', h('p.muted', 'Прогресс учеников: из папки прогресса или из загруженных файлов.'), U.info('Как собрать сводку', function () { return h('p', 'Учётные записи из папки прогресса курса. Если папка курса лежит на общем сетевом диске, здесь видно продвижение всей группы. Если запись в папку запрещена, ученики выгружают прогресс в профиле («Скачать прогресс»), а вы загружаете эти файлы кнопкой ниже. «Уроки» и «ДЗ» — по основному курсу (Учебный банк), «Задачи по базам» — решено задач практикума и тренажёра в каждой базе.'); })));
-    view.appendChild(page);
-    var holder = h('div'); page.appendChild(holder);
-    var extra = {};
-    var filesInp = h('input', { type: 'file', multiple: true, accept: '.json,application/json', style: { display: 'none' } });
-    var dirInp = h('input', { type: 'file', webkitdirectory: true, multiple: true, style: { display: 'none' } });
-    async function addFiles(list) {
-      var n = 0;
-      for (var i = 0; i < list.length; i++) {
-        if (!/\.json$/i.test(list[i].name)) continue;
-        try { var d = JSON.parse(await list[i].text()); if (d && d.id && d.items) { extra[d.id] = d; n++; } } catch (e) { }
-      }
-      U.toast('Загружено файлов прогресса: ' + n, n ? 'ok' : 'warn');
-      draw();
-    }
-    filesInp.addEventListener('change', function () { addFiles(filesInp.files); filesInp.value = ''; });
-    dirInp.addEventListener('change', function () { addFiles(dirInp.files); dirInp.value = ''; });
-    page.appendChild(h('div.row-btns', h('button.btn', { onclick: function () { filesInp.click(); } }, 'Загрузить файлы прогресса (.json)'), h('button.btn', { onclick: function () { dirInp.click(); } }, 'Выбрать папку с файлами'), filesInp, dirInp));
-    async function gather() {
-      var all = {}, add = function (u) { if (!u || !u.id) return; var cur = all[u.id]; if (!cur || String(u.updated || '') > String(cur.updated || '')) all[u.id] = u; };
-      (await S.listUsers()).forEach(add);
-      if (S.mode !== 'fs' && S.dir) (await S.folderUsers()).forEach(add);
-      Object.keys(extra).forEach(function (k) { add(extra[k]); });
-      return Object.keys(all).map(function (k) { return all[k]; }).sort(function (a, b) { return String(a.name).localeCompare(String(b.name)); });
-    }
-    async function draw() {
-      var users = await gather();
-      U.clear(holder);
-      var bank = A.pack('bank'), bankMods = A.packModules(bank);
-      var lessonsAll = A.allLessons(bankMods);
-      var packs = P.all();
-      var packTasks = packs.map(function (p) {
-        var ids = p.trainer.map(function (t) { return t.id; });
-        p.sets.forEach(function (s) { s.tasks.forEach(function (t) { ids.push(t.id); }); });
-        return ids;
-      });
-      var rows = users.map(function (u) {
-        var items = u.items || {};
-        var done = function (id) { return items[id] && items[id].ok; };
-        var lessonsDone = lessonsAll.filter(function (x) { return u.lessons && u.lessons[x.l.id] && u.lessons[x.l.id].done; }).length;
-        var hw = 0, hwAll = 0; bankMods.forEach(function (m) { (m.homework || []).forEach(function (t) { hwAll++; if (done(t.id)) hw++; }); });
-        var perPack = packs.map(function (p, i) { return p.dbName + ' ' + packTasks[i].filter(done).length + '/' + packTasks[i].length; }).join(', ');
-        var actIds = P.activeIds(u);
-        return [u.name, u.dept || '', String(u.xp || 0), A.rank(u.xp || 0).name, String((u.stats && u.stats.solved) || 0), lessonsDone + '/' + lessonsAll.length, hw + '/' + hwAll, perPack, packs.filter(function (p) { return actIds.indexOf(p.id) >= 0; }).map(function (p) { return p.title; }).join(', '), U.fmtDate(u.updated || u.lastSeen)];
-      });
-      var cols = ['Сотрудник', 'Отдел', 'XP', 'Ранг', 'Решено задач', 'Уроки', 'ДЗ', 'Задачи по базам', 'Изучает базы', 'Обновлено'];
-      if (!rows.length) { holder.appendChild(h('p.muted', 'Пока нет данных. Загрузите файлы прогресса учеников.')); return; }
-      holder.appendChild(G.Grid.table(cols, rows, null, { max: 1000 }));
-      holder.appendChild(h('div.row-btns', h('button.btn', {
-        onclick: function () {
-          var csv = '\uFEFF' + [cols].concat(rows).map(function (r) { return r.map(function (v) { return '"' + String(v).replace(/"/g, '""') + '"'; }).join(';'); }).join('\r\n');
-          U.download('svodka_po_gruppe.csv', csv, 'text/csv;charset=utf-8');
-        }
-      }, 'Скачать CSV для Excel')));
-    }
-    draw();
   });
 
   /* ================= Старт приложения ================= */

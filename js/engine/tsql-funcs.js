@@ -41,7 +41,8 @@
   }
   function dateFn(a, C, kind) {
     var k = a.type.kind;
-    if (k === 'date' || k === 'datetime') return a.fn;
+    if (k === 'time' && kind === 'date') throw err(206, 'Конфликт типов операндов: time несовместим с date');
+    if (k === 'date' || k === 'datetime' || k === 'time') return a.fn;
     if (k === 'null') return function () { return null; };
     var t = a.type, sess = C.session;
     return function (ctx) { var v = a.fn(ctx); return v === null ? null : convert(v, t, kind === 'date' ? TY.date() : TY.datetime(), { settings: sess.settings }); };
@@ -56,7 +57,7 @@
   });
   def('DATALENGTH', 1, 1, function (a) {
     var f = strFn(a[0]), n = a[0].type.kind === 'str' && a[0].type.n, k = a[0].type.kind;
-    return { type: TY.int(), fn: function (ctx) { var v = a[0].fn(ctx); if (v === null) return null; if (k === 'int') return 4; if (k === 'decimal') return 9; if (k === 'date') return 3; if (k === 'datetime') return 8; var s = f(ctx); return n ? s.length * 2 : s.length; } };
+    return { type: TY.int(), fn: function (ctx) { var v = a[0].fn(ctx); if (v === null) return null; if (k === 'int') return 4; if (k === 'decimal') return 9; if (k === 'date') return 3; if (k === 'datetime') return 8; if (k === 'time') return 5; var s = f(ctx); return n ? s.length * 2 : s.length; } };
   });
   def('UPPER', 1, 1, function (a) { var f = strFn(a[0]); return { type: strType(a[0]), fn: function (ctx) { var s = f(ctx); return s === null ? null : s.toUpperCase(); } }; });
   def('LOWER', 1, 1, function (a) { var f = strFn(a[0]); return { type: strType(a[0]), fn: function (ctx) { var s = f(ctx); return s === null ? null : s.toLowerCase(); } }; });
@@ -125,6 +126,24 @@
       }
     };
   });
+  // Замена символов попарно за один проход; регистр не важен, как и в REPLACE
+  def('TRANSLATE', 3, 3, function (a, n) {
+    var s = strFn(a[0]), x = strFn(a[1]), y = strFn(a[2]), lastF = null, lastR = null, map = null;
+    return {
+      type: strType(a[0]), fn: function (ctx) {
+        var str = s(ctx), f = x(ctx), r = y(ctx);
+        if (str === null || f === null || r === null) return null;
+        if (f.length !== r.length) throw err(9828, 'Второй и третий аргументы встроенной функции TRANSLATE должны содержать одинаковое число символов.', n.line);
+        if (!map || f !== lastF || r !== lastR) {
+          map = new Map(); lastF = f; lastR = r;
+          for (var i = 0; i < f.length; i++) { var k = f[i].toLowerCase(); if (!map.has(k)) map.set(k, r[i]); }
+        }
+        var out = '';
+        for (var j = 0; j < str.length; j++) { var c = map.get(str[j].toLowerCase()); out += c === undefined ? str[j] : c; }
+        return out;
+      }
+    };
+  });
   def('REPLICATE', 2, 2, function (a) {
     var s = strFn(a[0]), n = intFn(a[1]);
     return { type: TY.str(a[0].type.len < 0 ? -1 : 8000, a[0].type.n), fn: function (ctx) { var x = s(ctx), k = n(ctx); if (x === null || k === null || k < 0) return null; return new Array(k + 1).join(x); } };
@@ -138,7 +157,7 @@
   function strLenOf(t) {
     if (t.kind === 'str') return t.len;
     if (t.kind === 'null') return 1;
-    if (t.kind === 'date' || t.kind === 'datetime') return 30;
+    if (t.kind === 'date' || t.kind === 'datetime' || t.kind === 'time') return 30;
     return 40;
   }
   def('CONCAT', 2, 254, function (a) {
@@ -274,6 +293,7 @@
     return { type: TY.datetime(), fn: function () { return utc ? sess.nowUtc : sess.now; } };
   });
   def('YEAR,MONTH,DAY', 1, 1, function (a, n, C) {
+    checkPartForDate(n.name.toLowerCase(), a[0].type.kind, n.name);
     var f = dateFn(a[0], C, 'datetime'), nm = n.name;
     return { type: TY.int(), fn: function (ctx) { var v = f(ctx); if (v === null) return null; var p = T.dparts(v); return nm === 'YEAR' ? p.y : nm === 'MONTH' ? p.m : p.d; } };
   });
@@ -309,18 +329,20 @@
     return null;
   }
   T.datePart = datePart;
+  var TIME_PARTS = { hour: 1, minute: 1, second: 1, millisecond: 1 };
   function checkPartForDate(part, kind, fname) {
+    if (kind === 'time' && !TIME_PARTS[part]) throw err(9810, 'Тип данных time не поддерживает часть даты ' + part + ' в функции ' + fname.toLowerCase() + '.');
     if (kind === 'date' && (part === 'hour' || part === 'minute' || part === 'second' || part === 'millisecond')) {
       throw err(9810, 'Тип данных date не поддерживает часть даты ' + part + ' в функции ' + fname.toLowerCase() + '.');
     }
   }
   def('DATEPART', 1, 1, function (a, n, C) {
-    var k = dateKind(a[0]); checkPartForDate(n.datepart, a[0].type.kind === 'date' ? 'date' : 'x', 'datepart');
+    var k = dateKind(a[0]); checkPartForDate(n.datepart, a[0].type.kind, 'datepart');
     var f = dateFn(a[0], C, k), part = n.datepart, sess = C.session;
     return { type: TY.int(), fn: function (ctx) { var v = f(ctx); return v === null ? null : datePart(part, v, sess.settings); } };
   });
   def('DATENAME', 1, 1, function (a, n, C) {
-    var k = dateKind(a[0]);
+    var k = dateKind(a[0]); if (a[0].type.kind === 'time') checkPartForDate(n.datepart, 'time', 'datename');
     var f = dateFn(a[0], C, k), part = n.datepart, sess = C.session;
     return {
       type: TY.str(30, true), fn: function (ctx) {
@@ -357,14 +379,15 @@
   }
   T.dateAdd = dateAdd;
   def('DATEADD', 2, 2, function (a, n, C) {
-    var rk = a[1].type.kind === 'date' ? 'date' : 'datetime';
-    checkPartForDate(n.datepart, rk, 'dateadd');
+    var tm = a[1].type.kind === 'time', rk = a[1].type.kind === 'date' ? 'date' : 'datetime';
+    checkPartForDate(n.datepart, tm ? 'time' : rk, 'dateadd');
     var num = numFn(a[0]), f = dateFn(a[1], C, rk), part = n.datepart;
     return {
-      type: rk === 'date' ? TY.date() : TY.datetime(), fn: function (ctx) {
+      type: tm ? a[1].type : rk === 'date' ? TY.date() : TY.datetime(), fn: function (ctx) {
         var k = num(ctx), v = f(ctx);
         if (k === null || v === null) return null;
         var r = dateAdd(part, k, v);
+        if (tm) return T.toTime(r, a[1].type.s);     // часы идут по кругу: 23:00 + 2 часа = 01:00
         var y = new Date(r).getUTCFullYear();
         if (y < 1753 || y > 9999) throw err(517, 'Добавление значения к столбцу "' + (rk) + '" вызвало переполнение.');
         return r;
@@ -388,6 +411,7 @@
   }
   T.dateDiff = dateDiff;
   def('DATEDIFF,DATEDIFF_BIG', 2, 2, function (a, n, C) {
+    a.forEach(function (x) { if (x.type.kind === 'time') checkPartForDate(n.datepart, 'time', n.name); });
     var f = dateFn(a[0], C, dateKind(a[0])), g = dateFn(a[1], C, dateKind(a[1])), part = n.datepart;
     return { type: TY.int(), fn: function (ctx) { var x = f(ctx), y = g(ctx); if (x === null || y === null) return null; return dateDiff(part, x, y); } };
   });
@@ -407,10 +431,10 @@
     }
   }
   def('DATETRUNC', 1, 1, function (a, n, C) {
-    var rk = a[0].type.kind === 'date' ? 'date' : 'datetime';
-    checkPartForDate(n.datepart, rk, 'datetrunc');
+    var tm = a[0].type.kind === 'time', rk = a[0].type.kind === 'date' ? 'date' : 'datetime';
+    checkPartForDate(n.datepart, tm ? 'time' : rk, 'datetrunc');
     var f = dateFn(a[0], C, rk), part = n.datepart, sess = C.session;
-    return { type: rk === 'date' ? TY.date() : TY.datetime(), fn: function (ctx) { var v = f(ctx); return v === null ? null : dateTrunc(part, v, sess.settings); } };
+    return { type: tm ? a[0].type : rk === 'date' ? TY.date() : TY.datetime(), fn: function (ctx) { var v = f(ctx); return v === null ? null : dateTrunc(part, v, sess.settings); } };
   });
   def('EOMONTH', 1, 2, function (a, n, C) {
     var f = dateFn(a[0], C, 'date'), add = a[1] ? intFn(a[1]) : null;
@@ -534,6 +558,18 @@
     }
     return out;
   }
+  // Время форматируется строже даты: часы — hh (24 часа), а двоеточие экранируют: FORMAT(t, 'hh\\:mm'). Иначе NULL
+  function fmtTimeSpan(v, pat) {
+    var p = T.dparts(v), out = '', re = /\\([\s\S])|'([^']*)'|(hh?|mm?|ss?|f{1,7})|([\s\S])/g, m;
+    if (/^[ctT]$/.test(pat)) pat = 'hh\\:mm\\:ss'; else if (pat === 'g') pat = 'h\\:mm\\:ss';
+    while ((m = re.exec(pat))) {
+      if (m[4]) return null;
+      if (!m[3]) { out += m[1] || m[2] || ''; continue; }
+      var x = { h: p.hh, m: p.mi, s: p.ss }[m[3][0]];
+      out += x === undefined ? (String(p.ms + 1000).slice(1) + '0000').slice(0, m[3].length) : m[3].length > 1 ? T.p2(x) : String(x);
+    }
+    return out;
+  }
   def('FORMAT', 2, 3, function (a, n, C) {
     var vf = a[0].fn, vt = a[0].type, pf = strFn(a[1]), cf = a[2] ? strFn(a[2]) : null, sess = C.session;
     if (vt.kind === 'str') throw err(8116, 'Тип данных аргумента ' + (vt.n ? 'nvarchar' : 'varchar') + ' недопустим для аргумента 1 функции format.');
@@ -545,6 +581,7 @@
         var c = CULT[cname];
         if (!c) return null;
         if (vt.kind === 'date' || vt.kind === 'datetime') return fmtDateCustom(v, pat, c);
+        if (vt.kind === 'time') return fmtTimeSpan(v, pat);
         var std = /^([NnFfCcPpDdGgEe])(\d{0,2})$/.exec(pat);
         if (std) return fmtNumStd(v, std[1], std[2], c);
         return fmtNumCustom(v, pat, c);

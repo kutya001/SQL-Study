@@ -17,6 +17,9 @@
   T.DATEPARTS = DATEPARTS;
   var DATEPART_FUNCS = { DATEADD: 1, DATEDIFF: 1, DATEDIFF_BIG: 1, DATEPART: 1, DATENAME: 1, DATETRUNC: 1 };
 
+  var PIVOT_HINT = 'PIVOT (SUM(Amount) FOR Currency IN ([KGS], [USD])) AS p';
+  var UNPIVOT_HINT = 'UNPIVOT (Amount FOR Currency IN ([KGS], [USD])) AS u';
+
   function Parser(src) {
     this.src = src;
     this.toks = T.tokenize(src);
@@ -34,10 +37,15 @@
   P.fail = function (t) {
     t = t || this.peek();
     if (t.type === 'eof') return err(102, 'Неправильный синтаксис около конструкции "' + (this.toks[this.i - 1] ? (this.toks[this.i - 1].raw || this.toks[this.i - 1].value) : '') + '". Запрос оборвался — возможно, не хватает части выражения или закрывающей скобки.', t.line);
+    if (t.type === 'kw' && t.value === 'VALUES') {
+      var ve = err(156, 'Неправильный синтаксис около ключевого слова "VALUES".', t.line);
+      ve.hintText = 'Список значений ставят внутри FROM: в скобках, с псевдонимом и именами столбцов. Например: SELECT * FROM (VALUES (1, N\'а\'), (2, N\'б\')) AS v(id, name)';
+      return ve;
+    }
     var prevT = this.toks[this.toks.indexOf(t) - 1];
-    if ((t.type === 'kw' || (t.type === 'id' && !t.quoted)) && /^(UN)?PIVOT$/i.test(t.value) && !(prevT && prevT.type === 'kw' && prevT.value === 'AS')) {
-      var pe = err(50000, 'Оператор ' + t.value.toUpperCase() + ' в учебном движке не поддерживается. Сводную таблицу постройте условной агрегацией: SUM(CASE WHEN ... THEN ... END) — см. модуль 8.', t.line);
-      pe.hintText = 'Пример: SELECT City, SUM(CASE WHEN Gender = N\'М\' THEN 1 ELSE 0 END) AS Men, ... FROM Clients GROUP BY City';
+    if (t.type === 'kw' && (t.value === 'PIVOT' || t.value === 'UNPIVOT') && !(prevT && prevT.type === 'kw' && prevT.value === 'AS')) {
+      var pe = err(156, 'Неправильный синтаксис около ключевого слова "' + t.value + '".', t.line);
+      pe.hintText = t.value + ' пишется внутри FROM, сразу после таблицы или подзапроса с псевдонимом: FROM (SELECT ...) AS s ' + (t.value === 'PIVOT' ? PIVOT_HINT : UNPIVOT_HINT);
       return pe;
     }
     if (t.type === 'kw') return err(156, 'Неправильный синтаксис около ключевого слова "' + t.value + '".', t.line);
@@ -219,7 +227,9 @@
         return TY.str(args.length ? args[0] : (isDeclare ? 1 : 30), true);
       case 'DATE': return TY.date();
       case 'DATETIME': case 'DATETIME2': case 'SMALLDATETIME': case 'DATETIMEOFFSET': return TY.datetime();
-      case 'TIME': return TY.datetime();
+      case 'TIME':
+        if (args.length && !(args[0] >= 0 && args[0] <= 7)) throw err(1002, 'Строка ' + t.line + ': указан недопустимый масштаб ' + args[0] + '. У TIME после секунды может быть от 0 до 7 знаков.', t.line);
+        return TY.time(args.length ? args[0] : 7);
       case 'UNIQUEIDENTIFIER': return TY.guid();
       default:
         throw err(243, 'Тип ' + t.value + ' не является определенным системным типом.', t.line);
@@ -339,6 +349,13 @@
     if (this.isKw('GROUP')) {
       this.i++; this.expectKw('BY');
       c.groupBy = this.parseGroupBy();
+      // старая запись: GROUP BY a, b WITH ROLLUP — то же, что GROUP BY ROLLUP (a, b)
+      if (this.isKw('WITH') && (this.isWord('ROLLUP', 1) || this.isWord('CUBE', 1))) {
+        var wl = this.next().line, opt = this.next().value.toLowerCase();
+        if (!c.groupBy.every(function (g) { return g.expr; })) throw err(10702, 'Параметры WITH CUBE и WITH ROLLUP нельзя использовать вместе с ROLLUP, CUBE или GROUPING SETS.', wl);
+        var og = {}; og[opt] = c.groupBy.map(function (g) { return g.expr; });
+        c.groupBy = [og];
+      }
     }
     if (this.acceptKw('HAVING')) c.having = this.parseExpr();
     return c;
@@ -406,6 +423,7 @@
     var left = this.parseTablePrimary();
     while (true) {
       var kind = null, t = this.peek();
+      if (this.isKw('PIVOT') || this.isKw('UNPIVOT')) { left = this.parsePivot(left); continue; }
       if (this.isKw('JOIN')) { this.i++; kind = 'INNER'; }
       else if (this.isKw('INNER')) { this.i++; this.expectKw('JOIN'); kind = 'INNER'; }
       else if (this.isKw('LEFT')) { this.i++; this.acceptKw('OUTER'); this.expectKw('JOIN'); kind = 'LEFT'; }
@@ -422,6 +440,8 @@
       var right = this.parseTablePrimary();
       var on = null;
       if (kind === 'INNER' || kind === 'LEFT' || kind === 'RIGHT' || kind === 'FULL') {
+        // a JOIN b PIVOT (...) AS p ON ... — сводная строится по b; после ON — по всему соединению
+        while (this.isKw('PIVOT') || this.isKw('UNPIVOT')) right = this.parsePivot(right);
         if (!this.acceptKw('ON')) {
           var nt = this.peek();
           throw err(nt.type === 'kw' ? 156 : 102, (nt.type === 'kw' ? 'Неправильный синтаксис около ключевого слова "' + nt.value + '".' : 'Неправильный синтаксис около конструкции "' + (nt.value || 'конец запроса') + '".') + ' После ' + kind + ' JOIN нужно условие соединения ON.', nt.line);
@@ -438,6 +458,101 @@
     if (this.peek().type === 'id' && !this.isWord('APPLY') && !this.isWord('GO') && !this.isWord('OFFSET')) return this.next().value;
     return null;
   };
+  // Список имён столбцов в скобках: (id, name). Скобка ещё не прочитана.
+  P.parseNameList = function () {
+    var cols = [];
+    this.expectOp('(');
+    do { cols.push(this.ident().value); } while (this.acceptOp(','));
+    this.expectOp(')');
+    return cols;
+  };
+  // (VALUES (1, N'а'), (2, N'б')) AS v(id, name)
+  P.parseValues = function () {
+    var t = this.next();             // (
+    this.expectKw('VALUES');
+    var rows = [];
+    do {
+      var rt = this.peek();
+      if (!this.isOp('(')) {
+        var e = this.fail(rt);
+        if (!e.hintText) e.hintText = 'Каждая строка в VALUES берётся в свои скобки: VALUES (1), (2), (3).';
+        throw e;
+      }
+      this.i++;
+      var row = [];
+      do { row.push(this.parseExpr()); } while (this.acceptOp(','));
+      this.expectOp(')');
+      if (rows.length && row.length !== rows[0].length) {
+        var ce = err(10709, 'Число столбцов в каждой строке конструктора табличных значений должно быть одинаковым.', rt.line);
+        ce.hintText = 'В первой строке VALUES значений: ' + rows[0].length + ', а в строке ' + (rows.length + 1) + ': ' + row.length + '. Если значения нет, напишите на его месте NULL.';
+        throw ce;
+      }
+      rows.push(row);
+    } while (this.acceptOp(','));
+    if (!this.acceptOp(')')) {
+      var pe = this.fail();
+      pe.hintText = 'Список VALUES не закрыт скобкой или между строками пропущена запятая: (VALUES (1), (2)) AS v(id)';
+      throw pe;
+    }
+    var alias = this.parseAlias();
+    if (!alias) {
+      var ae = this.fail();
+      ae.hintText = 'Списку VALUES нужны псевдоним и имена столбцов: (VALUES (1, N\'а\'), (2, N\'б\')) AS v(id, name)';
+      throw ae;
+    }
+    return { type: 'values', rows: rows, alias: alias, cols: this.isOp('(') ? this.parseNameList() : null, line: t.line };
+  };
+  // Столбец внутри PIVOT / UNPIVOT: имя или псевдоним.имя
+  P.parseColRef = function () {
+    var t = this.ident(), parts = [t.value];
+    while (this.isOp('.')) { this.i++; parts.push(this.ident().value); }
+    return { type: 'col', parts: parts, line: t.line };
+  };
+  // источник PIVOT (SUM(x) FOR col IN ([a], [b])) AS p   и   источник UNPIVOT (v FOR n IN (a, b)) AS u
+  P.parsePivot = function (source) {
+    var self = this, t = this.next(), un = t.value === 'UNPIVOT', hint = un ? UNPIVOT_HINT : PIVOT_HINT;
+    function bad(text) { var e = self.fail(); e.hintText = text + ' Образец: ' + hint; return e; }
+    if (!this.acceptOp('(')) throw bad('После ' + t.value + ' нужна открывающая скобка.');
+    var n = { type: un ? 'unpivot' : 'pivot', source: source, line: t.line };
+    if (un) {
+      if (this.peek().type !== 'id' || this.isOp('(', 1) || this.isOp('.', 1)) throw bad('Первым в UNPIVOT идёт имя нового столбца для значений — просто имя, без функции.');
+      n.value = this.next().value;
+    } else {
+      var f = this.peek();
+      if (f.type !== 'id' || !this.isOp('(', 1)) throw bad('Первой в PIVOT идёт агрегатная функция: SUM, COUNT, AVG, MIN или MAX.');
+      n.agg = f.value.toUpperCase(); n.aggLine = f.line; this.i += 2;
+      if (this.isOp('*')) throw bad('COUNT(*) в PIVOT не разрешён — укажите столбец, например COUNT(AccountID).');
+      if (this.isKw('DISTINCT') || this.isKw('ALL')) throw bad('DISTINCT внутри PIVOT не разрешён — уберите повторы в подзапросе.');
+      if (this.peek().type !== 'id') throw bad('Внутри функции в PIVOT может стоять только имя столбца.');
+      n.arg = this.parseColRef();
+      if (!this.acceptOp(')')) throw bad('Внутри функции в PIVOT может стоять только имя столбца. Формулу посчитайте заранее в подзапросе и дайте ей имя.');
+      if (this.isOp(',')) throw bad('В одном PIVOT — только одна агрегатная функция.');
+    }
+    if (!this.acceptKw('FOR')) throw bad('Дальше нужно слово FOR.');
+    if (this.peek().type !== 'id') throw bad('После FOR нужно имя столбца.');
+    if (un) {
+      if (this.isOp('.', 1)) throw bad('После FOR в UNPIVOT — имя нового столбца, без псевдонима таблицы.');
+      n.name = this.next().value;
+    } else {
+      n.col = this.parseColRef();
+      if (this.isOp('(')) throw bad('После FOR может стоять только имя столбца. Формулу (например, MONTH(TransDate)) посчитайте заранее в подзапросе и дайте ей имя.');
+    }
+    if (!this.acceptKw('IN')) throw bad('Дальше нужно слово IN и список столбцов в скобках.');
+    if (!this.acceptOp('(')) throw bad('После IN нужен список столбцов в скобках.');
+    n.list = [];
+    do {
+      var c = this.peek();
+      if (c.type === 'kw' && (c.value === 'SELECT' || c.value === 'WITH')) throw bad('Подзапрос здесь не разрешён: столбцы перечисляют вручную.');
+      if (c.type !== 'id') throw bad('В списке IN стоят имена столбцов, а не значения: вместо кавычек и чисел — квадратные скобки, например [KGS], [2026].');
+      n.list.push(un ? this.parseColRef() : { name: c.value, line: c.line });
+      if (!un) this.i++;
+    } while (this.acceptOp(','));
+    if (!this.acceptOp(')')) throw bad('Список столбцов после IN не закрыт скобкой или в нём пропущена запятая.');
+    if (!this.acceptOp(')')) throw bad(t.value + ' не закрыт второй скобкой.');
+    n.alias = this.parseAlias();
+    if (!n.alias) throw bad('После скобок ' + t.value + ' обязателен псевдоним.');
+    return n;
+  };
   P.skipHints = function () {
     if (this.isKw('WITH') && this.isOp('(', 1)) {
       this.i += 2;
@@ -452,6 +567,7 @@
   P.parseTablePrimary = function () {
     var t = this.peek();
     if (this.isOp('(')) {
+      if (this.isKw('VALUES', 1)) return this.parseValues();
       // производная таблица (подзапрос) или соединение в скобках
       var save = this.i;
       var isQuery = this.isKw('SELECT', 1) || this.isKw('WITH', 1);

@@ -196,6 +196,11 @@
     var t = TY.nul();
     list.forEach(function (x) { t = T.strongerType(t, x.type); });
     if (t.kind === 'null') return { kind: 'null', fns: list.map(function () { return function () { return null; }; }) };
+    if (t.kind === 'datetime' && list.some(function (x) { return x.type.kind === 'time'; })) {
+      var te = err(402, 'Типы данных datetime и time несовместимы в операторе сравнения.', line);
+      te.hintText = 'Дату со временем нельзя сравнить с одним временем. Приведите обе стороны к TIME: CAST(TransDate AS TIME) >= \'20:00\'.';
+      throw te;
+    }
     list.forEach(function (x) {
       if (!T.implicitOk(x.type, t)) {
         var other = list.filter(function (y) { return y !== x; })[0] || x;
@@ -418,6 +423,14 @@
     }
     if (lk === 'str' && rk === 'str') throw err(8117, 'Тип данных операнда ' + (lt.n ? 'nvarchar' : 'varchar') + ' недопустим для оператора ' + opName + '.', n.line);
     if (lk === 'guid' || rk === 'guid') throw err(8117, 'Тип данных операнда uniqueidentifier недопустим для оператора ' + opName + '.', n.line);
+    // время
+    if (lk === 'time' || rk === 'time') {
+      var to = lk === 'time' ? rt : lt, ne = to.kind === 'time' ? err(8117, 'Тип данных операнда time недопустим для оператора ' + opName + '.', n.line)
+        : to.kind === 'str' || T.isDateT(to) ? err(402, 'Типы данных ' + T.typeName(lt) + ' и ' + T.typeName(rt) + ' несовместимы в операторе ' + opName + '.', n.line)
+          : err(206, 'Конфликт типов операндов: time несовместим с ' + T.typeName(to), n.line);
+      ne.hintText = 'К времени нельзя прибавить число или другое время знаком + или −. Сдвиг считает DATEADD(minute, 30, t), разницу — DATEDIFF(minute, t1, t2).';
+      throw ne;
+    }
     // даты
     if (lk === 'date' || rk === 'date') {
       var other = lk === 'date' ? rt : lt;
@@ -597,7 +610,7 @@
       case 'COUNT': return TY.int();
       case 'COUNT_BIG': return TY.int('bigint');
       case 'SUM': case 'AVG':
-        if (k === 'str' || k === 'date' || k === 'datetime' || k === 'bit' || k === 'guid') throw err(8117, 'Тип данных операнда ' + T.typeName(t) + ' недопустим для оператора ' + name.toLowerCase() + '.', line);
+        if (k === 'str' || T.isDateT(t) || k === 'bit' || k === 'guid') throw err(8117, 'Тип данных операнда ' + T.typeName(t) + ' недопустим для оператора ' + name.toLowerCase() + '.', line);
         if (k === 'int' || k === 'null') return t.sub === 'bigint' ? TY.int('bigint') : TY.int();
         if (k === 'decimal') return name === 'SUM' ? TY.dec(38, t.s) : TY.dec(38, Math.max(t.s, 6));
         return TY.float();
@@ -605,7 +618,7 @@
         if (k === 'bit') throw err(8117, 'Тип данных операнда bit недопустим для оператора ' + name.toLowerCase() + '.', line);
         return k === 'null' ? TY.int() : t;
       case 'STDEV': case 'STDEVP': case 'VAR': case 'VARP':
-        if (k === 'str' || k === 'date' || k === 'datetime') throw err(8117, 'Тип данных операнда ' + T.typeName(t) + ' недопустим для оператора ' + name.toLowerCase() + '.', line);
+        if (k === 'str' || T.isDateT(t)) throw err(8117, 'Тип данных операнда ' + T.typeName(t) + ' недопустим для оператора ' + name.toLowerCase() + '.', line);
         return TY.float();
       case 'STRING_AGG': return TY.str(t.kind === 'str' && t.len < 0 ? -1 : (t.n ? 4000 : 8000), t.kind === 'str' && t.n);
     }
@@ -947,7 +960,8 @@
       kind: 'CROSS', L: L, R: R, cols: L.cols.concat(R.cols), run: function (ctx) {
         var lr = P.L.run(ctx), rr = P.R.run(ctx), out = [];
         if (lr.length * rr.length > MAX_ROWS) throw err(50002, 'Слишком большой промежуточный результат: ' + lr.length + ' × ' + rr.length + ' строк. Похоже на декартово произведение — проверьте условия соединения.');
-        for (var i = 0; i < lr.length; i++) for (var j = 0; j < rr.length; j++) { out.push(lr[i].concat(rr[j])); tick(session); }
+        for (var i = 0; i < lr.length; i++) for (var j = 0; j < rr.length; j++) { out.push(lr[i].concat(rr[j])); if (P.rep) P.rep.pair(i, j); tick(session); }
+        if (P.rep) P.rep.done(lr, rr);
         return out;
       }
     };
@@ -975,6 +989,7 @@
         var srcDb = session.db;
         if (node.parts.length >= 2) {
           var schema = (node.parts[node.parts.length - 2] || 'dbo').toLowerCase();
+          if (SYS_VIEWS[schema] && node.parts.length <= 3) return sysView(node, schema, session);
           if (schema !== 'dbo' || node.parts.length > 3) throw err(208, 'Недопустимое имя объекта "' + node.parts.join('.') + '".', node.line);
           if (node.parts.length === 3 && node.parts[0]) {
             srcDb = session.dbs[node.parts[0].toLowerCase()];
@@ -1000,6 +1015,7 @@
             var other = Object.keys(session.dbs).filter(function (k) { return session.dbs[k] !== srcDb && session.dbs[k].tables[lname]; }).map(function (k) { return session.dbs[k].name; });
             if (other.length) e.hintText = 'Таблица ' + node.name + ' есть в базе ' + other.join(', ') + ', а сейчас выбрана база ' + (srcDb.name || '') + '. Переключите базу (USE ' + other[0] + ';) или укажите полное имя: ' + other[0] + '.dbo.' + node.name + '.';
           }
+          if (node.parts.length === 1 && (lname === 'tables' || lname === 'columns')) e.hintText = 'Служебный список пишут вместе с именем схемы: INFORMATION_SCHEMA.' + lname.toUpperCase() + '.';
           if (lname[0] === '#') e.hintText = 'Временная таблица существует только в пределах одного запуска. Запустите целиком скрипт, где есть и SELECT ... INTO ' + node.name + ', и чтение из неё.';
           throw e;
         }
@@ -1046,13 +1062,222 @@
         throw err(208, 'Недопустимое имя объекта "' + node.name + '".', node.line);
       }
       case 'join': return joinPlan(node, env, parentScope);
+      case 'values': return valuesPlan(node, env, parentScope);
+      case 'pivot': return pivotPlan(node, env, parentScope);
+      case 'unpivot': return unpivotPlan(node, env, parentScope);
     }
     throw err(102, 'Неправильный синтаксис в предложении FROM.', node.line);
+  }
+
+  /* ---------- VALUES как таблица: (VALUES (1, N'а'), (2, N'б')) AS v(id, name) ---------- */
+  function valuesPlan(node, env, parentScope) {
+    var session = env.session;
+    var C = { scope: parentScope || new Scope([], null), mode: 'row', session: session, env: env, clause: 'VALUES', allowWin: false };
+    var cells = node.rows.map(function (r) { return r.map(function (e) { return val(e, C); }); });
+    // тип столбца — общий для всех строк, как в UNION ALL
+    var types = cells[0].map(function (_, i) { return T.unifyTypes(cells.map(function (r) { return r[i]; }), C); });
+    if (!node.cols) {
+      var e = err(8155, 'Не указано имя столбца для столбца 1 в "' + node.alias + '".', node.line);
+      e.hintText = 'Столбцам VALUES дают имена в скобках после псевдонима: (VALUES ...) AS ' + node.alias + '(' + types.map(function (_, i) { return ['id', 'name'][i] || 'col' + (i + 1); }).join(', ') + ')';
+      throw e;
+    }
+    var names = namesFor(types, node.cols, node.alias, node.line);
+    var constant = cells.every(function (r) { return r.every(function (c) { return c.isConst; }); });
+    var fns = cells.map(function (r) { return r.map(function (c, i) { return T.castTo(c, types[i], C); }); });
+    var cache = null;
+    return {
+      cols: names.map(function (nm, i) { return mkCol(nm, types[i], node.alias); }), constant: constant, run: function (ctx) {
+        if (cache) return cache;
+        var out = fns.map(function (r) { return r.map(function (f) { return f(ctx); }); });
+        if (constant) cache = out;
+        return out;
+      }
+    };
+  }
+
+  /* ---------- PIVOT и UNPIVOT ---------- */
+  var PIVOT_AGG = { SUM: 1, COUNT: 1, COUNT_BIG: 1, AVG: 1, MIN: 1, MAX: 1, STDEV: 1, STDEVP: 1, VAR: 1, VARP: 1 };
+  // Номера столбцов, которые PIVOT / UNPIVOT оставляет как есть; имена не должны повторяться
+  function keepCols(src, skip, node) {
+    var seen = {}, keep = [];
+    src.cols.forEach(function (c, i) {
+      if (skip[i]) return;
+      if (seen[c.lname]) {
+        var e = err(8156, 'Столбец "' + c.name + '" указан несколько раз для "' + node.alias + '".', node.line);
+        e.hintText = 'В источнике два столбца с одинаковым именем. Возьмите из таблиц только нужные столбцы: FROM (SELECT ...) AS s ' + node.type.toUpperCase() + ' (...).';
+        throw e;
+      }
+      seen[c.lname] = 1; keep.push(i);
+    });
+    return keep;
+  }
+  function hasCol(src, name) { var l = name.toLowerCase(); return src.cols.some(function (c) { return c.lname === l; }); }
+  function pivotPlan(node, env, parentScope) {
+    var session = env.session, src = compileSource(node.source, env, parentScope);
+    if (!PIVOT_AGG[node.agg]) {
+      var fe = err(102, 'Неправильный синтаксис около конструкции "' + node.agg + '".', node.aggLine);
+      fe.hintText = 'В PIVOT нужна агрегатная функция: SUM, COUNT, AVG, MIN или MAX.';
+      throw fe;
+    }
+    var scope = new Scope(src.cols, null);
+    var va = resolveCol(scope, node.arg.parts, node.arg.line), fo = resolveCol(scope, node.col.parts, node.col.line);
+    var type = aggType(node.agg, va.type, node.arg.line), vk = va.type.kind, fk = fo.type.kind;
+    var skip = {}; skip[va.idx] = skip[fo.idx] = 1;
+    var keys = keepCols(src, skip, node), nk = keys.length;
+    // значения из списка IN приводим к типу столбца FOR: [2026] → число, [2026-10-01] → дата
+    var slot = {}, used = {};
+    node.list.forEach(function (it, i) {
+      var l = it.name.toLowerCase(), v;
+      if (used[l]) throw err(8156, 'Столбец "' + it.name + '" указан несколько раз для "' + node.alias + '".', it.line);
+      if (hasCol(src, it.name)) {
+        var ce = err(265, 'Имя столбца "' + it.name + '", указанное в операторе PIVOT, конфликтует с именем существующего столбца в аргументе PIVOT.', it.line);
+        ce.hintText = 'В источнике уже есть столбец ' + it.name + '. Уберите его из подзапроса или переименуйте.';
+        throw ce;
+      }
+      used[l] = 1;
+      try { v = fk === 'str' ? it.name : convert(it.name, TY.str(128, true), fo.type, { settings: session.settings }); }
+      catch (e) {
+        var ie = err(473, 'В операторе PIVOT указано неправильное значение "' + it.name + '".', it.line);
+        ie.hintText = 'Столбец ' + fo.col.name + ' имеет тип ' + T.typeFull(fo.type) + ', а «' + it.name + '» в этот тип не превращается.';
+        throw ie;
+      }
+      var k = T.keyOf(v, fk); if (!(k in slot)) slot[k] = i;
+    });
+    var nl = node.list.length;
+    return {
+      cols: keys.map(function (i) { return mkCol(src.cols[i].name, src.cols[i].type, node.alias); })
+        .concat(node.list.map(function (it) { return mkCol(it.name, type, node.alias); })),
+      run: function (ctx) {
+        var rows = src.run(ctx), map = new Map(), list = [], i, q;
+        for (i = 0; i < rows.length; i++) {
+          var r = rows[i], key = '';
+          for (q = 0; q < nk; q++) key += T.keyOf(r[keys[q]], src.cols[keys[q]].type.kind) + '\u0001';
+          var g = map.get(key);
+          if (!g) { g = { k: keys.map(function (x) { return r[x]; }), v: node.list.map(function () { return []; }) }; map.set(key, g); list.push(g); }
+          var s = slot[T.keyOf(r[fo.idx], fk)];
+          if (s !== undefined && r[fo.idx] !== null && r[va.idx] !== null) g.v[s].push(r[va.idx]);
+          tick(session);
+        }
+        if (!nk && !list.length) list.push({ k: [], v: node.list.map(function () { return []; }) });
+        // порядок строк — как у GROUP BY: по оставшимся столбцам
+        sortRows(list.map(function (g) { return { g: g, ok: g.k }; }), null, keys.map(function (x) { return { kind: src.cols[x].type.kind }; })).forEach(function (o, n) { list[n] = o.g; });
+        return list.map(function (g) {
+          var row = g.k.slice();
+          for (var n = 0; n < nl; n++) row.push(aggregateValues(node.agg, type, vk, g.v[n]));
+          return row;
+        });
+      }
+    };
+  }
+  function unpivotPlan(node, env, parentScope) {
+    var session = env.session, src = compileSource(node.source, env, parentScope), scope = new Scope(src.cols, null), skip = {};
+    var idx = node.list.map(function (c) {
+      var r = resolveCol(scope, c.parts, c.line);
+      if (skip[r.idx]) throw err(277, 'Столбец "' + r.col.name + '" указан несколько раз в списке столбцов оператора UNPIVOT.', c.line);
+      skip[r.idx] = 1;
+      return r.idx;
+    });
+    var type = src.cols[idx[0]].type;
+    idx.forEach(function (i, n) {
+      if (sameType(src.cols[i].type, type)) return;
+      var e = err(8167, 'Тип столбца "' + src.cols[i].name + '" конфликтует с типом других столбцов, указанных в списке UNPIVOT.', node.list[n].line);
+      e.hintText = 'UNPIVOT складывает столбцы в один, поэтому типы должны совпадать полностью. Сейчас ' + src.cols[idx[0]].name + ' — ' + T.typeFull(type) + ', а ' + src.cols[i].name + ' — ' + T.typeFull(src.cols[i].type) + '. Приведите их к одному типу через CAST в подзапросе.';
+      throw e;
+    });
+    var keys = keepCols(src, skip, node);
+    [node.value, node.name].forEach(function (nm, i) {
+      if (!hasCol(src, nm) && !(i && nm.toLowerCase() === node.value.toLowerCase())) return;
+      var e = err(8156, 'Столбец "' + nm + '" указан несколько раз для "' + node.alias + '".', node.line);
+      e.hintText = 'Перед FOR и после FOR в UNPIVOT стоят имена двух новых столбцов. Они должны отличаться друг от друга и от столбцов источника.';
+      throw e;
+    });
+    return {
+      cols: keys.map(function (i) { return mkCol(src.cols[i].name, src.cols[i].type, node.alias); })
+        .concat([mkCol(node.value, type, node.alias), mkCol(node.name, TY.str(128, true), node.alias)]),
+      run: function (ctx) {
+        var rows = src.run(ctx), out = [];
+        for (var i = 0; i < rows.length; i++) {
+          for (var q = 0; q < idx.length; q++) {
+            var v = rows[i][idx[q]];
+            if (v === null) continue;       // пустые ячейки UNPIVOT пропускает
+            var row = keys.map(function (k) { return rows[i][k]; });
+            row.push(v, src.cols[idx[q]].name);
+            out.push(row);
+            tick(session);
+          }
+          if (out.length > MAX_ROWS) throw err(50002, 'Слишком большой промежуточный результат.');
+        }
+        return out;
+      }
+    };
+  }
+
+  /* ---------- служебные представления: INFORMATION_SCHEMA и sys ---------- */
+  var SYS_VIEWS = {
+    information_schema: {
+      tables: ['TABLE_CATALOG', 'TABLE_SCHEMA', 'TABLE_NAME', 'TABLE_TYPE'],
+      columns: ['TABLE_CATALOG', 'TABLE_SCHEMA', 'TABLE_NAME', 'COLUMN_NAME', 'ORDINAL_POSITION', 'IS_NULLABLE', 'DATA_TYPE', 'CHARACTER_MAXIMUM_LENGTH', 'NUMERIC_PRECISION', 'NUMERIC_SCALE']
+    },
+    sys: {
+      tables: ['name', 'object_id', 'schema_id', 'type', 'type_desc'],
+      columns: ['object_id', 'name', 'column_id', 'max_length', 'precision', 'scale', 'is_nullable']
+    }
+  };
+  var SYS_TYPES = {
+    ORDINAL_POSITION: TY.int(), CHARACTER_MAXIMUM_LENGTH: TY.int(), NUMERIC_PRECISION: TY.int('tinyint'), NUMERIC_SCALE: TY.int(), IS_NULLABLE: TY.str(3), TABLE_TYPE: TY.str(10),
+    object_id: TY.int(), schema_id: TY.int(), column_id: TY.int(), max_length: TY.int('smallint'), precision: TY.int('tinyint'), scale: TY.int('tinyint'), is_nullable: TY.bit(), type: TY.str(2)
+  };
+  // Тип столбца так, как он объявлен в схеме базы (движок хранит char как varchar, money — как decimal)
+  function declaredType(c) {
+    var t = c.type, name = c.decl ? String(c.decl).toLowerCase().replace(/\s*\(.*$/, '').trim() : t.kind === 'decimal' ? 'decimal' : T.typeName(t);
+    name = { integer: 'int', dec: 'decimal' }[name] || name;
+    var isDec = t.kind === 'decimal', isInt = t.kind === 'int', wide = t.kind === 'str' && t.n;
+    var prec = isDec ? t.p : isInt ? { tinyint: 3, smallint: 5, int: 10, bigint: 19 }[t.sub || 'int'] : name === 'real' ? 24 : t.kind === 'float' ? 53 : null;
+    var bytes = t.kind === 'str' ? (t.len < 0 ? -1 : t.len * (wide ? 2 : 1)) : isInt ? { tinyint: 1, smallint: 2, int: 4, bigint: 8 }[t.sub || 'int'] : isDec ? (t.p < 10 ? 5 : t.p < 20 ? 9 : t.p < 29 ? 13 : 17) : name === 'real' ? 4 : t.kind === 'date' ? 3 : t.kind === 'time' ? 5 : t.kind === 'bit' ? 1 : t.kind === 'guid' ? 16 : 8;
+    return {
+      name: name, len: t.kind === 'str' ? t.len : null, prec: prec, scale: isDec ? t.s : isInt ? 0 : null, bytes: bytes,
+      sysPrec: prec || { date: 10, datetime: 23, time: 16, bit: 1 }[t.kind] || 0, sysScale: isDec ? t.s : t.kind === 'datetime' ? 3 : t.kind === 'time' ? t.s : 0
+    };
+  }
+  // «Может быть пустым»: в учебной базе это видно по данным — есть ли в столбце NULL (считается один раз)
+  function nullable(tbl, i) {
+    var m = tbl._nul || (tbl._nul = {});
+    if (m[i] === undefined) m[i] = !tbl.rows.length || tbl.rows.some(function (r) { return r[i] === null; });
+    return m[i];
+  }
+  function sysView(node, schema, session) {
+    var db = session.db, view = node.name.toLowerCase(), names = SYS_VIEWS[schema][view], full = node.parts.join('.');
+    if (node.parts.length === 3 && node.parts[0]) db = session.dbs[node.parts[0].toLowerCase()] || (session.db.name && session.db.name.toLowerCase() === node.parts[0].toLowerCase() ? session.db : null);
+    if (!db || !names) {
+      var e = err(208, 'Недопустимое имя объекта "' + full + '".', node.line);
+      e.hintText = !db ? 'Базы данных «' + node.parts[0] + '» нет. Доступные базы: ' + dbNames(session).join(', ') + '.'
+        : 'В учебном движке есть INFORMATION_SCHEMA.TABLES (список таблиц), INFORMATION_SCHEMA.COLUMNS (список столбцов), sys.tables и sys.columns.';
+      throw e;
+    }
+    var cols = names.map(function (n) { return mkCol(n, SYS_TYPES[n] || TY.str(128, true), node.alias || node.name); }), cache = null;
+    return {
+      cols: cols, constant: true, run: function () {
+        if (cache) return cache;
+        var out = [], cat = db.name || 'master', info = schema === 'information_schema';
+        Object.keys(db.tables).forEach(function (k, ti) {
+          var t = db.tables[k], oid = 245575913 + ti * 16000057;
+          if (view === 'tables') { out.push(info ? [cat, 'dbo', t.name, 'BASE TABLE'] : [t.name, oid, 1, 'U ', 'USER_TABLE']); return; }
+          t.columns.forEach(function (c, i) {
+            var d = declaredType(c), nul = nullable(t, i);
+            out.push(info ? [cat, 'dbo', t.name, c.name, i + 1, nul ? 'YES' : 'NO', d.name, d.len, d.prec, d.scale]
+              : [oid, c.name, i + 1, d.bytes, d.sysPrec, d.sysScale, nul ? 1 : 0]);
+          });
+        });
+        return (cache = out);
+      }
+    };
   }
 
   function namesFor(cols, explicit, alias, line) {
     if (explicit) {
       if (explicit.length !== cols.length) throw err(explicit.length < cols.length ? 8158 : 8159, 'В "' + alias + '" ' + (explicit.length < cols.length ? 'больше' : 'меньше') + ' столбцов, чем указано в списке столбцов.', line);
+      var dup = {};
+      explicit.forEach(function (n) { if (dup[n.toLowerCase()]) throw err(8156, 'Столбец "' + n + '" указан несколько раз для "' + alias + '".', line); dup[n.toLowerCase()] = 1; });
       return explicit;
     }
     var seen = {};
@@ -1092,11 +1317,12 @@
           for (var i = 0; i < lr.length; i++) {
             c2 = { row: lr[i], parent: ctx };
             var rr = Rp.run(c2);
-            if (rr.length) for (var j = 0; j < rr.length; j++) out.push(lr[i].concat(rr[j]));
-            else if (kind === 'OUTERAPPLY') out.push(lr[i].concat(new Array(rw).fill(null)));
+            if (rr.length) for (var j = 0; j < rr.length; j++) { out.push(lr[i].concat(rr[j])); if (PA.rep) PA.rep.pair(i, PA.rep.add(rr[j])); }
+            else if (kind === 'OUTERAPPLY') { out.push(lr[i].concat(new Array(rw).fill(null))); if (PA.rep) PA.rep.pair(i, -1); }
             if (out.length > MAX_ROWS) throw err(50002, 'Слишком большой промежуточный результат.');
             tick(session);
           }
+          if (PA.rep) PA.rep.done(lr, null);
           return out;
         }
       };
@@ -1128,7 +1354,7 @@
       eqs.push({ li: li, ri: ri, kind: kl === 'num' ? 'int' : kl });
     });
     var PJ = {
-      kind: kind, L: L, R: R, cols: cols, run: function (ctx) {
+      kind: kind, L: L, R: R, cols: cols, eqs: eqs, run: function (ctx) {
         var lr = PJ.L.run(ctx), rr = PJ.R.run(ctx), out = [];
         var c = { row: null, parent: ctx };
         var rmatched = (kind === 'RIGHT' || kind === 'FULL') ? new Uint8Array(rr.length) : null;
@@ -1159,17 +1385,41 @@
             var jj = cands[m];
             var row = l.concat(rr[jj]);
             c.row = row;
-            if (onFn(c) === true) { out.push(row); matched = true; if (rmatched) rmatched[jj] = 1; }
+            if (onFn(c) === true) { out.push(row); matched = true; if (rmatched) rmatched[jj] = 1; if (PJ.rep) PJ.rep.pair(i, jj); }
             tick(session);
           }
-          if (!matched && (kind === 'LEFT' || kind === 'FULL')) out.push(l.concat(new Array(nr).fill(null)));
+          if (!matched && (kind === 'LEFT' || kind === 'FULL')) { out.push(l.concat(new Array(nr).fill(null))); if (PJ.rep) PJ.rep.pair(i, -1); }
           if (out.length > MAX_ROWS) throw err(50002, 'Слишком большой промежуточный результат — больше ' + MAX_ROWS + ' строк. Проверьте условия соединения.');
         }
-        if (rmatched) for (var r2 = 0; r2 < rr.length; r2++) if (!rmatched[r2]) out.push(new Array(nl).fill(null).concat(rr[r2]));
+        if (rmatched) for (var r2 = 0; r2 < rr.length; r2++) if (!rmatched[r2]) { out.push(new Array(nl).fill(null).concat(rr[r2])); if (PJ.rep) PJ.rep.pair(-1, r2); }
+        if (PJ.rep) PJ.rep.done(lr, rr);
         return out;
       }
     };
     return PJ;
+  }
+
+  /* ---------- пошаговый режим: кто с кем соединился ----------
+     Отчёт есть у каждого соединения верхнего FROM: l[k], r[k] — номера строк слева и справа для k-й строки результата
+     (−1 — пары нет). Наборы строк хранятся ссылками, без копирования. */
+  function titles(cols) { return cols.map(function (c) { return (c.adisp ? c.adisp + '.' : '') + c.name; }); }
+  function shown(cols, row) { return row.map(function (v, j) { return T.display(v, cols[j].type); }); }
+  function joinReport(plan) {
+    var rep = { kind: plan.kind, l: [], r: [], left: null, right: null, on: (plan.eqs || []).map(function (e) { return [e.li, e.ri]; }) }, own = null;
+    rep.pair = function (i, j) { rep.l.push(i); rep.r.push(j); };
+    rep.add = function (row) { own = own || []; own.push(row); return own.length - 1; };   // APPLY: у каждой строки слева свои строки справа
+    rep.done = function (lr, rr) {
+      rr = rr || own || [];
+      rep.left = { n: lr.length, cols: titles(plan.L.cols), row: function (i) { return shown(plan.L.cols, lr[i]); } };
+      rep.right = { n: rr.length, cols: titles(plan.R.cols), row: function (i) { return shown(plan.R.cols, rr[i]); } };
+    };
+    return rep;
+  }
+  function watchJoins(plan, list) {
+    if (!plan || !plan.L || !plan.R) return list;
+    watchJoins(plan.L, list); watchJoins(plan.R, list);
+    plan.rep = joinReport(plan); list.push(plan.rep);
+    return list;
   }
 
   /* ---------- проталкивание условий WHERE к таблицам (ускорение) ---------- */
@@ -1380,7 +1630,16 @@
     var outCols = items.map(function (it) { return it.nul ? { name: it.name, type: it.type, nul: true } : { name: it.name, type: it.type }; });
     var traceable = !!opts.traceTop;
 
-    function colTitles() { return src.cols.map(function (c) { return (c.adisp ? c.adisp + '.' : '') + c.name; }); }
+    function colTitles() { return titles(src.cols); }
+    function outRow(list) { return function (i) { return shown(outCols, list[i].v); }; }
+    // условие WHERE по частям (через AND): что ответила каждая часть для строки. Считается, только когда спросят
+    function whereParts(ctx, srcRows) {
+      var list = flattenAnd(core.where, []); if (list.length < 2) return null;
+      return list.map(function (n) {
+        var fn = null;
+        return { text: T.exprText(n), test: function (i) { session.deadline = Date.now() + 3000; if (!fn) fn = cond(n, base).fn; var a = fn({ row: srcRows[i], parent: ctx, wv: null }); return a === true ? 1 : a === null || a === undefined ? 2 : 0; } };
+      });
+    }
     function snapFlat(rows) {
       var lim = Math.min(rows.length, 200), out = [];
       for (var i = 0; i < lim; i++) out.push(rows[i].map(function (v, j) { return T.display(v, src.cols[j].type); }));
@@ -1391,14 +1650,20 @@
       cols: outCols, assigns: assigns, into: core.into, isCore: true,
       run: function (ctx, trace) {
         var doTrace = traceable && trace;
+        // пошаговый режим: у каждой строки источника есть номер, этапы запоминают номера оставшихся строк (ids)
+        var joins = doTrace ? watchJoins(src, []) : null, idOf = doTrace ? new Map() : null, stIds = function (o) { return o.id; };
         var srcRows = src.run(ctx);
-        if (doTrace && core.from) trace.push({ stage: 'FROM', cols: colTitles(), rows: snapFlat(srcRows), total: srcRows.length });
+        if (doTrace && core.from) {
+          srcRows.forEach(function (x, i) { idOf.set(x, i); });
+          trace.push({ stage: 'FROM', cols: colTitles(), rows: snapFlat(srcRows), total: srcRows.length, joins: joins, row: function (i) { return shown(src.cols, srcRows[i]); } });
+        }
         var rc = { row: null, parent: ctx, wv: null };
         var rows = srcRows;
         if (whereFn) {
           rows = [];
-          for (var i = 0; i < srcRows.length; i++) { rc.row = srcRows[i]; if (whereFn(rc) === true) rows.push(srcRows[i]); tick(session); }
-          if (doTrace) trace.push({ stage: 'WHERE', cols: colTitles(), rows: snapFlat(rows), total: rows.length, removed: srcRows.length - rows.length });
+          var verdict = doTrace ? new Uint8Array(srcRows.length) : null, ans;   // 1 — да, 0 — нет, 2 — неизвестно
+          for (var i = 0; i < srcRows.length; i++) { rc.row = srcRows[i]; ans = whereFn(rc); if (ans === true) rows.push(srcRows[i]); if (verdict) verdict[i] = ans === true ? 1 : ans === null || ans === undefined ? 2 : 0; tick(session); }
+          if (doTrace) trace.push({ stage: 'WHERE', cols: colTitles(), rows: snapFlat(rows), total: rows.length, removed: srcRows.length - rows.length, verdict: verdict, ids: rows.map(function (x) { return idOf.get(x); }), parts: whereParts(ctx, srcRows) });
         }
         var recs;
         if (grouped) {
@@ -1446,18 +1711,22 @@
           var actx = { row: null, parent: ctx };
           recs.forEach(function (g) { g.aggs = aggs.map(function (d) { return computeAgg(d, g.rows, actx); }); tick(session); });
           if (doTrace) {
+            recs.forEach(function (g, gi) { g.id = gi; });
             var gcols = keyExprs.map(function (e) { return T.exprText(e); }).concat(['строк в группе']);
             trace.push({
               stage: 'GROUP BY', cols: gcols, total: recs.length,
               rows: recs.slice(0, 200).map(function (g) { return g.keys.map(function (v, i) { return g.grouping[i] ? '(итог)' : T.display(v, keys[i].type); }).concat([String(g.rows.length)]); }),
               groups: recs.slice(0, 50).map(function (g) { return { key: g.keys.map(function (v, i) { return g.grouping[i] ? '(итог)' : T.display(v, keys[i].type); }), rows: snapFlat(g.rows.slice(0, 30)), n: g.rows.length }; }),
-              srcCols: colTitles()
+              srcCols: colTitles(), keys: keyExprs.map(function (e) { return T.exprText(e); }),
+              members: recs.map(function (g) { return g.rows.map(function (x) { return idOf.get(x); }); }),
+              key: function (gi) { return recs0[gi].keys.map(function (v, i) { return recs0[gi].grouping[i] ? '(итог)' : T.display(v, keys[i].type); }); }
             });
+            var recs0 = recs;
           }
           if (havingFn) {
             var before = recs.length;
             recs = recs.filter(function (g) { rc.row = g; return havingFn(rc) === true; });
-            if (doTrace) trace.push({ stage: 'HAVING', cols: keyExprs.map(function (e) { return T.exprText(e); }).concat(['строк в группе']), rows: recs.slice(0, 200).map(function (g) { return g.keys.map(function (v, i) { return T.display(v, keys[i].type); }).concat([String(g.rows.length)]); }), total: recs.length, removed: before - recs.length });
+            if (doTrace) trace.push({ stage: 'HAVING', cols: keyExprs.map(function (e) { return T.exprText(e); }).concat(['строк в группе']), rows: recs.slice(0, 200).map(function (g) { return g.keys.map(function (v, i) { return T.display(v, keys[i].type); }).concat([String(g.rows.length)]); }), total: recs.length, removed: before - recs.length , ids: recs.map(stIds) });
           }
         } else recs = rows;
 
@@ -1477,19 +1746,19 @@
           for (var it = 0; it < items.length; it++) vals[it] = items[it].fn(rc);
           var ok = null;
           if (orderSpecs) { ok = orderSpecs.map(function (s) { return s.proj >= 0 ? vals[s.proj] : s.fn(rc); }); }
-          out.push({ v: vals, ok: ok });
+          out.push(doTrace ? { v: vals, ok: ok, id: grouped ? recs[p].id : idOf.get(recs[p]) } : { v: vals, ok: ok });
           tick(session);
         }
-        if (doTrace) trace.push({ stage: 'SELECT', cols: outCols.map(function (c) { return c.name || NONAME; }), rows: out.slice(0, 200).map(function (o) { return o.v.map(function (v, i) { return T.display(v, outCols[i].type); }); }), total: out.length });
+        if (doTrace) trace.push({ stage: 'SELECT', cols: outCols.map(function (c) { return c.name || NONAME; }), rows: out.slice(0, 200).map(function (o) { return o.v.map(function (v, i) { return T.display(v, outCols[i].type); }); }), total: out.length , ids: out.map(stIds), row: outRow(out) });
         if (core.distinct) {
           var seen = new Set(), d = [];
           out.forEach(function (o) { var k = o.v.map(function (v, i) { return T.keyOf(v, outCols[i].type.kind); }).join('\u0001'); if (!seen.has(k)) { seen.add(k); d.push(o); } });
-          if (doTrace) trace.push({ stage: 'DISTINCT', cols: outCols.map(function (c) { return c.name || NONAME; }), rows: d.slice(0, 200).map(function (o) { return o.v.map(function (v, i) { return T.display(v, outCols[i].type); }); }), total: d.length, removed: out.length - d.length });
+          if (doTrace) trace.push({ stage: 'DISTINCT', cols: outCols.map(function (c) { return c.name || NONAME; }), rows: d.slice(0, 200).map(function (o) { return o.v.map(function (v, i) { return T.display(v, outCols[i].type); }); }), total: d.length, removed: out.length - d.length , ids: d.map(stIds), row: outRow(d) });
           out = d;
         }
         if (orderSpecs) {
           out = sortRows(out, null, orderSpecs);
-          if (doTrace) trace.push({ stage: 'ORDER BY', cols: outCols.map(function (c) { return c.name || NONAME; }), rows: out.slice(0, 200).map(function (o) { return o.v.map(function (v, i) { return T.display(v, outCols[i].type); }); }), total: out.length });
+          if (doTrace) trace.push({ stage: 'ORDER BY', cols: outCols.map(function (c) { return c.name || NONAME; }), rows: out.slice(0, 200).map(function (o) { return o.v.map(function (v, i) { return T.display(v, outCols[i].type); }); }), total: out.length , ids: out.map(stIds), row: outRow(out) });
         }
         if (top) {
           var tv = top.fn({ row: [], parent: null });
@@ -1503,7 +1772,7 @@
               if (same) cut.push(out[t]); else break;
             }
           }
-          if (doTrace) trace.push({ stage: 'TOP', cols: outCols.map(function (c) { return c.name || NONAME; }), rows: cut.slice(0, 200).map(function (o) { return o.v.map(function (v, i) { return T.display(v, outCols[i].type); }); }), total: cut.length, removed: out.length - cut.length });
+          if (doTrace) trace.push({ stage: 'TOP', cols: outCols.map(function (c) { return c.name || NONAME; }), rows: cut.slice(0, 200).map(function (o) { return o.v.map(function (v, i) { return T.display(v, outCols[i].type); }); }), total: cut.length, removed: out.length - cut.length , ids: cut.map(stIds), row: outRow(cut) });
           out = cut;
         }
         if (offFn) {
@@ -1512,7 +1781,7 @@
           if (fe !== null && fe < 1) throw err(10744, 'Количество строк в предложении FETCH должно быть больше нуля.', core.line);
           var before2 = out.length;
           out = out.slice(off, fe === null ? undefined : off + fe);
-          if (doTrace) trace.push({ stage: 'OFFSET / FETCH', cols: outCols.map(function (c) { return c.name || NONAME; }), rows: out.slice(0, 200).map(function (o) { return o.v.map(function (v, i) { return T.display(v, outCols[i].type); }); }), total: out.length, removed: before2 - out.length });
+          if (doTrace) trace.push({ stage: 'OFFSET / FETCH', cols: outCols.map(function (c) { return c.name || NONAME; }), rows: out.slice(0, 200).map(function (o) { return o.v.map(function (v, i) { return T.display(v, outCols[i].type); }); }), total: out.length, removed: before2 - out.length , ids: out.map(stIds), row: outRow(out) });
         }
         return out.map(function (o) { return o.v; });
       }
@@ -1744,7 +2013,8 @@
       try {
         if (st.type === 'select') {
           var env = new Env(null, session);
-          var isTrace = opts.trace && stmts.filter(function (s) { return s.type === 'select'; })[0] === st;
+          // пошагово показывается один SELECT пакета: первый или тот, номер которого задан в traceAt (с нуля)
+          var isTrace = opts.trace && stmts.filter(function (s) { return s.type === 'select'; })[opts.traceAt || 0] === st;
           var plan = compileQuery(st.query, env, null, { stmt: st, traceTop: isTrace });
           var trace = isTrace ? [] : null;
           var rows = plan.run({ row: [], parent: null }, trace);
@@ -1849,7 +2119,9 @@
       case 102: case 156: return 'Ошибка в записи запроса рядом с указанным словом. Частые причины: пропущена запятая между столбцами, лишняя запятая перед FROM, не закрыта скобка или кавычка, опечатка в ключевом слове.';
       case 105: return 'Строка не закрыта апострофом. Текст в SQL пишется в одинарных кавычках: \'Бишкек\'. Если внутри текста есть апостроф, удвойте его: \'O\'\'Brien\'.';
       case 245: case 8114: return 'SQL Server пытается превратить текст в число и не может. Если сравниваете текстовый столбец, берите значение в кавычки. Для «грязных» данных используйте TRY_CAST — вернёт NULL вместо ошибки. Для склейки текста с числом используйте CONCAT.';
-      case 241: case 242: return 'Не удалось распознать дату. Самый надёжный формат — \'YYYYMMDD\' (например \'20260131\') или \'YYYY-MM-DD\' для типа DATE.';
+      case 241: case 242: return 'Не удалось распознать дату. Самый надёжный формат — \'YYYYMMDD\' (например \'20260131\') или \'YYYY-MM-DD\' для типа DATE. Время пишут так: \'20:30\'.';
+      case 529: return 'Такие типы SQL Server друг в друга не превращает. Из даты со временем берите нужную часть: CAST(TransDate AS DATE) или CAST(TransDate AS TIME).';
+      case 9810: return 'У типа DATE нет часов и минут, а у TIME — дня, месяца и года. Возьмите другую часть или исходный столбец с полной датой.';
       case 8134: return 'Деление на ноль. Защититесь через NULLIF: Amount / NULLIF(Cnt, 0) — при нуле получится NULL вместо ошибки.';
       case 512: return 'Подзапрос вернул несколько строк, а ожидалось одно значение. Добавьте фильтр, агрегат (MAX, SUM) или TOP (1) ... ORDER BY, либо используйте IN вместо =.';
       case 116: return 'Подзапрос в IN / сравнении должен возвращать ровно один столбец.';
@@ -1864,6 +2136,9 @@
       case 1013: return 'Одна и та же таблица дважды во FROM — дайте им разные псевдонимы.';
       case 195: return 'Такой функции нет в SQL Server.' + s;
       case 174: case 189: return 'Неверное количество аргументов у функции. Проверьте запятые внутри скобок.';
+      case 8158: case 8159: return 'Имён в скобках после псевдонима должно быть столько же, сколько столбцов в запросе или значений в каждой строке VALUES.';
+      case 277: case 8156: return 'У каждого столбца должно быть своё имя. Дайте повторяющимся столбцам разные имена через AS или уберите лишний.';
+      case 9828: return 'TRANSLATE меняет символы попарно: первый на первый, второй на второй. Поэтому во втором и третьем аргументах должно быть поровну символов, пробелы тоже считаются.';
       case 530: return 'Рекурсия выполнила больше шагов, чем разрешено. Проверьте условие остановки или добавьте OPTION (MAXRECURSION N).';
       case 240: return 'Типы столбцов в якорной и рекурсивной части CTE должны совпадать полностью, включая длину строк. Используйте CAST в обеих частях.';
       case 4145: return 'Ожидается условие (например, Amount > 0), а указано просто значение.';

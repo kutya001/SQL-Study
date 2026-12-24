@@ -1,12 +1,12 @@
 /* Анимации уроков: сборка кадров (глобальный объект SceneKit). Без интерфейса — работает и в браузере, и в Node
    (tools/validate-scenes.js). Сценарии — content/scenes/*.js, показ — js/app/scenes.js.
 
-   Сценарий = список кадров. Кадр: { say: пояснение, hl: какой кусок запроса подсветить, blocks: [блоки], links: [линии], ask: вопрос перед показом этого кадра }.
+   Сценарий = список кадров. Кадр: { say: пояснение, hl: какой кусок запроса подсветить (текст или [начало, конец]), blocks: [блоки], links: [линии], ask: вопрос перед показом этого кадра }.
    Вопрос: { q, o: [верный ответ, неверные…], why } или { pick: 'что нажать' } — ученик сам отмечает строки, верные помечены в кадре s: 'ok'.
    У каждого элемента блока есть ключ. Элемент с тем же ключом в соседних кадрах плавно переезжает на новое место;
    from: 'блок/ключ' — новый элемент вылетает из другого (если он уже был на экране, from не нужен). Поэтому сценарий описывает только «что на экране», а не движение.
    Блоки:
-     table  { id, name, cols, rows: [{ k, c: [ячейки], s, tag, hc: [номера ярких ячеек], g: номер цвета группы, from }], hot: [номера столбцов] }
+     table  { id, name, cols, rows: [{ k, c: [ячейки], s, tag, hc: [номера ярких ячеек], g: номер цвета группы, from }], hot: [номера столбцов], note: подпись под таблицей }
      zones  { id, boxes: [{ k, t, sum, s, items: [{ k, t, s, from }] }] }
      tape   { id, name, items: [{ k, t, s, n: подпись под клеткой, from }] }
      axis   { id, name, min, max, ticks: [[x, подпись]], pts: [{ k, x, t, s }], spans: [{ k, a, b, t, s }] }
@@ -245,6 +245,6 @@
   K.markup = function (s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>'); };
   // Значения параметров по умолчанию и список вариантов
   K.options = function (p) { return p.o.map(function (x) { return Array.isArray(x) ? x : [x, x]; }); };
-  K.defaults = function (sc) { var d = {}; Object.keys(sc.params || {}).forEach(function (k) { d[k] = K.options(sc.params[k])[0][1]; }); return d; };
+  K.defaults = function (sc) { var d = {}; Object.keys(sc.params || {}).forEach(function (k) { d[k] = sc.params[k].def !== undefined ? sc.params[k].def : K.options(sc.params[k])[0][1]; }); return d; };
   K.build = function (sc, p) { return sc.build(K.context(Object.assign({}, G.SCENES.db, sc.db || {}), Object.assign(K.defaults(sc), p || {}))); };
 })(typeof window !== 'undefined' ? window : globalThis);

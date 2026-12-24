@@ -38,6 +38,7 @@ node tools/validate-packs.js      # все учебные базы
 node tools/test-engine.js         # движок: запросы с известным результатом (при правке движка добавь сюда случай)
 node tools/validate-games.js      # игры: запросы, ответы, кроссворды
 node tools/validate-scenes.js     # анимации к модулям и урокам
+node tools/validate-live.js       # «Показать в движении» на всех запросах курса
 node tools/build-pwa.js           # после правки любого файла курса: sw.js и версия файлов
 node tools/validate-guide.js      # подсказки и экскурсии: структура, метки элементов
 node tools/build-index.js         # если менялись schemas/ (сборка для сайта и режима «в браузере»)

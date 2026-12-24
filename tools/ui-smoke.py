@@ -358,6 +358,80 @@ async def scenes(browser, url, tag, errors, phone):
     assert await pg.evaluate(COURSE_PART) == before, f'{tag}: анимации изменили прогресс уроков'
     print(f'  {tag}: {n} кадров, вопросы и показ работают, прогресс не тронут'); await ctx.close()
 
+# Свой запрос в движении, «Где расхождение», повторение, экзамен, поиск, сводка преподавателя, сообщение об ошибке
+async def study(browser, url, tag, errors, phone):
+    size = {'viewport': {'width': 390, 'height': 800}, 'is_mobile': True, 'has_touch': True} if phone else {'viewport': {'width': 1300, 'height': 900}}
+    ctx = await browser.new_context(accept_downloads=True, **size); pg = await ctx.new_page()
+    pg.on('pageerror', lambda e: errors.append(f'{tag}: {e}'))
+    fits = "document.documentElement.scrollWidth <= innerWidth + 1"
+    async def go(h): await pg.evaluate('h => App.go(h)', h); await pg.wait_for_timeout(300); assert await pg.evaluate(fits), f'{tag}: {h} шире экрана'
+    await pg.goto(url); await pg.wait_for_timeout(700)
+    await pg.get_by_text('Хранить в браузере', exact=True).click(); await pg.wait_for_timeout(300)
+    await pg.fill('input[placeholder^="Фамилия и имя"]', 'Учёба Проверка')
+    await pg.get_by_text('Создать и начать').click(); await pg.wait_for_timeout(700)
+    # неверный ответ: расхождение и показ запроса в движении
+    await go('#/t/t1-01'); await pg.locator('.task textarea').first.fill("SELECT BranchName, Address FROM Branches")
+    await pg.locator('[data-guide=check]').click(); await pg.get_by_text('Где расхождение').click()
+    txt = await pg.locator('.live-cmp').inner_text(); n = await pg.evaluate("TSQL.execute(\"SELECT COUNT(*) FROM Branches WHERE City <> N'Бишкек'\", App.dbFor('bank'), {}).results[0].rows[0][0]")
+    assert f'Лишние строки: {n}' in txt and 'WHERE' in txt, f'{tag}: окно «Где расхождение»: {txt}'
+    await pg.get_by_text('Показать мой запрос в движении').click(); await pg.wait_for_timeout(500)
+    assert await pg.locator('.sc-modal .sc-table tbody tr').count() >= 3, f'{tag}: запрос не показан в движении'
+    await pg.keyboard.press('Escape'); await go('#/sandbox/bank')
+    await pg.locator('#view textarea').first.fill("WITH T AS (SELECT c.City, a.Balance FROM Clients c LEFT JOIN Accounts a ON a.ClientID = c.ClientID WHERE c.Email IS NOT NULL)\nSELECT TOP (3) City, COUNT(*) AS n FROM T GROUP BY City HAVING COUNT(*) > 3 ORDER BY n DESC")
+    await pg.locator('.task-btns .btn.primary').first.click(); await pg.wait_for_timeout(300); await pg.locator('.live-btn').click(); await pg.wait_for_timeout(400)
+    assert await pg.locator('.sc-modal .sc-opt').count() == 2, f'{tag}: CTE и основной запрос — две части'
+    for part in (0, 1):
+        await pg.locator('.sc-modal .sc-opt').nth(part).click(); count = await pg.evaluate("document.querySelector('.sc-modal .sc').scene.count()")
+        for i in range(count - 1): await pg.locator('.sc-modal .sc-next').click(); await pg.wait_for_timeout(60)
+        assert await pg.locator('.sc-modal .sc-table.res').count() == 1, f'{tag}: показ части {part + 1} не дошёл до результата'
+    await pg.wait_for_timeout(900); await pg.keyboard.press('Escape')
+    # повторение: решённое давно возвращается, прогресс уроков не меняется
+    await pg.evaluate("""() => { const at = new Date(Date.now() - 9 * 864e5).toISOString(); Study.tasks().slice(0, 9).forEach((x, i) => App.user.items[x.t.id] = { ok: true, tries: 1 + i % 3, firstTry: i % 3 === 0, at, sql: 'SELECT 1' }); App.afterProgress(); }""")
+    before = await pg.evaluate(COURSE_PART); await go('#/repeat')
+    assert await pg.locator('.sdot').count() == 5, f'{tag}: на день должно быть 5 задач'
+    assert await pg.locator('.task textarea').first.input_value() == '', f'{tag}: прошлый ответ не должен подставляться'
+    for i in range(5):
+        sql = await pg.evaluate("i => { const id = App.user.repeat.day.ids[i]; return Study.tasks().find(x => x.t.id === id).t.solution }", i)
+        await pg.locator('.sdot').nth(i).click(); await pg.locator('.task textarea').first.fill(sql); await pg.locator('[data-guide=check]').click(); await pg.wait_for_timeout(80)
+    rep = await pg.evaluate("App.user.repeat"); assert rep['total'] == 5 and all(v[0] == 1 for v in rep['box'].values()), f'{tag}: повторение не засчитано: {rep}'
+    assert await pg.evaluate(COURSE_PART) == before, f'{tag}: повторение изменило прогресс уроков'
+    # экзамен: ответы переживают перезагрузку, проверка — после завершения
+    await go('#/exam'); await pg.locator('[data-guide=exam-start]').click(); await pg.locator('.modal .btn.primary').click(); await pg.wait_for_timeout(400)
+    assert await pg.locator('.sdot').count() == 18 and await pg.locator('.task [data-guide=check], .task [data-guide=solution], .task [data-guide=hint]').count() == 0, f'{tag}: на экзамене 18 задач без проверки и подсказок'
+    ids = await pg.evaluate('App.user.exam.cur.ids'); sol = lambda i: pg.evaluate("id => COURSE.exam.tasks.find(t => t.id === id).solution", ids[i])
+    await pg.locator('.task textarea').first.fill(await sol(0)); await pg.locator('[data-guide=run]').click(); await pg.wait_for_timeout(1000)
+    await pg.reload(); await pg.wait_for_timeout(900)
+    if not await pg.evaluate('!!App.user'): await pg.locator('.user-row, .user-card, [data-user]').first.click(); await pg.wait_for_timeout(700)
+    await go('#/exam'); assert (await pg.locator('.task textarea').first.input_value()).strip() == (await sol(0)).strip(), f'{tag}: ответ экзамена потерян после перезагрузки'
+    await pg.evaluate("""() => { const c = App.user.exam.cur; c.ids.forEach((id, i) => { if (i && i < 16) c.sql[id] = COURSE.exam.tasks.find(t => t.id === id).solution; }); }""")
+    await pg.locator('.ex-bar .btn').click(); await pg.wait_for_timeout(1100); await pg.locator('.modal .btn.primary').click(); await pg.wait_for_timeout(900)
+    r = await pg.evaluate('App.user.exam.list[0]'); assert len(r['ok']) == 16 and r['pass'] and r['max'] == 39 and await pg.locator('.ex-task.bad').count() == 2, f'{tag}: итог экзамена {r["pts"]} из {r["max"]}'
+    await pg.locator('.ex-task').first.locator('summary').click(); await pg.wait_for_timeout(200); assert await pg.locator('.ex-task .ex-in pre').count() == 2, f'{tag}: в разборе нет ответа и решения'
+    await pg.get_by_role('button', name='Сертификат').click(); await pg.wait_for_timeout(300)
+    async with pg.expect_download() as d: await pg.get_by_text('Скачать картинкой').click()
+    assert (await (await d.value).path()).stat().st_size > 20000, f'{tag}: сертификат пустой'
+    await pg.keyboard.press('Escape')
+    # время вышло: экзамен завершается сам
+    await pg.evaluate("App.user.exam.cur = { at: new Date(Date.now() - 91 * 60000).toISOString(), ids: App.user.exam.list[0].ids, sql: {}, i: 0 }"); await go('#/exam')
+    assert await pg.evaluate("!App.user.exam.cur && App.user.exam.list.length === 2 && location.hash === '#/exam/2'"), f'{tag}: экзамен не завершился по времени'
+    assert await pg.evaluate(COURSE_PART) == before, f'{tag}: экзамен изменил прогресс уроков'
+    # поиск
+    await pg.locator('.tb-search').click(); await pg.fill('.search-inp', 'coalesce'); await pg.wait_for_timeout(400)
+    assert await pg.locator('.search-row').count() >= 4 and await pg.locator('.search-row mark').count() >= 4, f'{tag}: поиск не нашёл COALESCE'
+    await pg.keyboard.press('Enter'); await pg.wait_for_timeout(300); assert '#/l/m04/2' in await pg.evaluate('location.hash') and not await pg.locator('.modal').count(), f'{tag}: поиск не открыл урок'
+    empty = await pg.evaluate("['LEFT JOIN', 'NULL', 'EOMONTH', 'дубли', 'нарастающий итог', 'последний день месяца'].filter(q => !Study.find(q).length)"); assert not empty, f'{tag}: примеры поиска ничего не находят: {empty}'
+    # сводка: несколько файлов сразу
+    files = await pg.evaluate("""() => ['Асанова', 'Бейшеев', 'Ким'].map((n, k) => JSON.stringify({ id: 'g' + k, name: n, xp: 100 * k, items: Object.fromEntries(Study.tasks().slice(0, 40).map((x, i) => [x.t.id, { ok: i !== 3, tries: i === 3 ? 6 : 1 + (i + k) % 3, firstTry: i !== 3 && (i + k) % 3 === 0 }])), lessons: {}, stats: {}, updated: new Date(Date.now() - (k * 8 + 1) * 864e5).toISOString() }))""")
+    await go('#/team'); await pg.locator('input[type=file][accept]').set_input_files([{'name': f'g{i}.json', 'mimeType': 'application/json', 'buffer': f.encode()} for i, f in enumerate(files)]); await pg.wait_for_timeout(500)
+    for i, need in ((1, '.team-heat tbody tr'), (2, '.lesson-row'), (3, '.team-help .card')):
+        await pg.locator('.team-tabs .chip').nth(i).click(); await pg.wait_for_timeout(150)
+        assert await pg.locator(need).count() >= 3 and await pg.evaluate(fits), f'{tag}: сводка, вкладка {i + 1}'
+    # сообщение об ошибке: без имени ученика
+    await go('#/t/t1-01'); await pg.locator('.task-rep').click(); await pg.fill('.rep-t', 'Опечатка в тексте')
+    await pg.evaluate("window.open = u => { window.__u = u; }"); await pg.get_by_text('Открыть на GitHub').click()
+    u = await pg.evaluate('decodeURIComponent(window.__u)'); assert 't1-01' in u and 'Опечатка' in u and 'Учёба' not in u, f'{tag}: текст сообщения: {u}'
+    print(f'  {tag}: запрос в движении, расхождение, повторение, экзамен, сертификат, поиск, сводка и сообщение работают; прогресс уроков не тронут'); await ctx.close()
+
 async def main():
     errors = []
     srv = subprocess.Popen([sys.executable, '-m', 'http.server', str(PORT), '--bind', '127.0.0.2', '-d', str(ROOT)],
@@ -376,6 +450,8 @@ async def main():
             await guide(browser, ROOT.as_uri() + '/index.html', 'подсказки, телефон', errors, True)
             await scenes(browser, ROOT.as_uri() + '/index.html', 'анимации, компьютер', errors, False)
             await scenes(browser, ROOT.as_uri() + '/index.html', 'анимации, телефон', errors, True)
+            await study(browser, ROOT.as_uri() + '/index.html', 'учёба, компьютер', errors, False)
+            await study(browser, ROOT.as_uri() + '/index.html', 'учёба, телефон', errors, True)
             await browser.close()
     finally:
         srv.terminate()

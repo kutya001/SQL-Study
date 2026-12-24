@@ -149,7 +149,7 @@
   };
 
   // Значки достижений
-  var ACH = { first_run: 'rocket', first_task: 'check-circle', solved25: 'puzzle', solved100: 'dumbbell', clean5: 'target', persist: 'refresh', streak3: 'flame', streak7: 'calendar', mod1: 'sprout', mod8: 'chart', mod9: 'link', mod13: 'window', half: 'mountain', grad: 'cap', hw_all: 'books', tr10: 'zap', tr_l5: 'sparkles', tr_all: 'trophy', sandbox20: 'flask', game1: 'gamepad', game_stars: 'sparkles', game_cross: 'crossword', game_blitz: 'zap', game_tests: 'cap', xp1000: 'star' };
+  var ACH = { first_run: 'rocket', first_task: 'check-circle', solved25: 'puzzle', solved100: 'dumbbell', clean5: 'target', persist: 'refresh', streak3: 'flame', streak7: 'calendar', mod1: 'sprout', mod8: 'chart', mod9: 'link', mod13: 'window', half: 'mountain', grad: 'cap', hw_all: 'books', tr10: 'zap', tr_l5: 'sparkles', exam_pass: 'award', repeat25: 'history', tr_all: 'trophy', sandbox20: 'flask', game1: 'gamepad', game_stars: 'sparkles', game_cross: 'crossword', game_blitz: 'zap', game_tests: 'cap', xp1000: 'star' };
   Icon.achName = function (id) { return ACH[id] || 'award'; };
   Icon.ach = function (id, size) { return Icon(Icon.achName(id), size || 20); };
 

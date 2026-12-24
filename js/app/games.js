@@ -677,6 +677,7 @@
     page.appendChild(h('div.row-btns', h('a.btn', { href: '#/m/' + id }, I('course', 18), 'Уроки модуля'), h('a.btn.ghost', { href: '#/games' }, 'Все игры')));
   });
   // Плашка на главной и строка на странице модуля
+  Games.tile = tile;
   Games.homeCard = function () {
     if (!mods().length) return null;
     var g = peek(), warm = g.day && g.day.d === U.today() && g.day.warm;
