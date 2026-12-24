@@ -1,6 +1,6 @@
 /* ============================================================
-   Страницы: модуль, урок, задания, ДЗ, тренажёр, песочница,
-   схема базы, справочник.
+   Страницы: модуль, урок, задания, ДЗ, тренажёр, схема базы.
+   Песочница — js/app/sandbox.js, справочник — js/app/docs.js.
    ============================================================ */
 (function (G) {
   'use strict';
@@ -19,24 +19,30 @@
   }
   A.richHtml = richHtml;
 
-  /* ================= Блок задания ================= */
+  /* ================= Блок задания =================
+     o.hold — задача вне обычного прогресса (повторение, экзамен): ответ и попытки не пишутся в user.items.
+     hold: { value, save(sql), check(верно, пользовался помощью), exam: true — только «Выполнить», без проверки и подсказок } */
   A.taskBox = function (task, o) {
     o = o || {};
+    var hold = o.hold || null, exam = !!(hold && hold.exam), helped = false;
     var packId = task.pack || 'bank', pack = A.pack(packId);
     var db = A.dbFor(packId), xo = A.execOpts(packId);
-    var it = A.item(task.id) || {};
+    var it = hold ? { sql: hold.value || '' } : A.item(task.id) || {};
+    var write = !!task.write, seen = write && task.setup ? A.packAfter(pack, task.setup) : pack;   // seen — какой базу видит ученик (setup мог добавить таблицы)
     var box = h('div.task' + (it.ok ? '.solved' : ''));
     var status = h('span.task-status', it.ok ? [I('check-circle', 16), 'решено'] : '');
-    box.appendChild(h('div.task-head', { 'data-guide': 'task-head' }, h('span.task-tag', o.tag || 'Задание'), o.title ? h('span.task-title', o.title) : null, task.level ? h('span.lvl.l' + task.level, C.trainer.levels[task.level - 1].name) : null, o.showPack && pack ? h('span.tag', pack.dbName) : null, status));
+    box.appendChild(h('div.task-head', { 'data-guide': 'task-head' }, h('span.task-tag', o.tag || 'Задание'), o.title ? h('span.task-title', o.title) : null, task.level ? h('span.lvl.l' + task.level, C.trainer.levels[task.level - 1].name) : null, o.showPack && pack ? h('span.tag', pack.dbName) : null, status,
+      exam ? null : h('button.icon-btn.small.task-rep', { type: 'button', title: 'Сообщить об ошибке в этой задаче', 'aria-label': 'Сообщить об ошибке', onclick: function () { G.Study.report({ task: task.id, title: o.title || task.title, sql: ed.getValue() }); } }, I('alert', 16))));
     box.appendChild(richHtml(task.text));
+    if (write) box.appendChild(copyNote());
     var resArea = h('div.task-res', { 'data-guide': 'result' }), fb = h('div.task-fb');
     var work = h('div.task-work'), main = h('div.tw-main'), side = h('div.tw-side', { 'data-guide': 'schema-panel' }), pvArea = h('div.tw-preview');
     work.appendChild(main); work.appendChild(side);
     box.appendChild(work);
-    var ed = G.Editor.create(main, { value: it.sql || task.starter || '', minLines: o.minLines || 4, schema: pack && pack.tables, onRun: function (s) { run(s.sql); } });
+    var ed = G.Editor.create(main, { value: it.sql || task.starter || '', minLines: o.minLines || 4, schema: seen && seen.tables, onRun: function (s) { run(s.sql); }, onChange: hold ? function () { saveDraft(); } : null });
     ed.el.setAttribute('data-guide', 'editor');
     var schemaBtn = h('button.btn.ghost.aux.schema-tgl', { title: 'Схема базы: таблицы и столбцы', 'data-guide': 'schema-btn', onclick: function () {
-      if (window.innerWidth < 768) { if (pack) A.schemaSheet(pack, function (text) { ed.insert(text); }); return; }
+      if (window.innerWidth < 768) { if (pack) A.schemaSheet(seen, function (text) { ed.insert(text); }); return; }
       A.user.settings.schemaPanel = !schemaOn(); A.save(); applySchema();
     } }, I('schema', 18), h('span.bl', 'Схема'));
     function schemaOn() { return A.user.settings.schemaPanel !== false; }
@@ -46,9 +52,9 @@
       work.classList.toggle('with-schema', on);
       schemaBtn.classList.toggle('on', on);
       if (on && !panel) {
-        panel = G.SchemaPanel.create(pack, {
+        panel = G.SchemaPanel.create(seen, {
           onPick: function (text) { ed.insert(text); ed.focus(); },
-          onPreview: function (name) { A.showPreviewIn(pvArea, pack, name); }
+          onPreview: function (name) { A.showPreviewIn(pvArea, seen, name); }
         });
         side.appendChild(panel.el);
       }
@@ -57,10 +63,10 @@
     var solBtn = h('button.btn.ghost.aux', { onclick: showSolution, title: 'Решение: эталонный запрос с разбором', 'data-guide': 'solution' }, I('key', 18), h('span.bl', 'Решение'));
     var btns = h('div.task-btns',
       h('button.btn.run', { onclick: function () { run(ed.getValue()); }, title: 'Выполнить запрос и посмотреть результат (F5 или Ctrl+Enter)', 'data-guide': 'run' }, I('play', 16), 'Выполнить'),
-      h('button.btn.primary', { onclick: check, title: 'Проверить: сравнить ваш результат с эталоном', 'data-guide': 'check' }, I('check', 18), 'Проверить'),
-      task.hint ? h('button.btn.ghost.aux', { onclick: hint, title: 'Подсказка: с чего начать', 'data-guide': 'hint' }, I('bulb', 18), h('span.bl', 'Подсказка')) : null,
-      h('button.btn.ghost.aux', { onclick: expected, title: 'Ожидаемый результат: какая таблица должна получиться', 'data-guide': 'expected' }, I('eye', 18), h('span.bl', 'Ожидаемый результат')),
-      solBtn, schemaBtn);
+      exam ? null : h('button.btn.primary', { onclick: check, title: write ? 'Проверить: выполнить скрипт на копии базы и сравнить её с эталоном' : 'Проверить: сравнить ваш результат с эталоном', 'data-guide': 'check' }, I('check', 18), 'Проверить'),
+      task.hint && !exam ? h('button.btn.ghost.aux', { onclick: hint, title: 'Подсказка: с чего начать', 'data-guide': 'hint' }, I('bulb', 18), h('span.bl', 'Подсказка')) : null,
+      exam ? null : h('button.btn.ghost.aux', { onclick: expected, title: write ? 'Ожидаемый результат: какой должна стать база' : 'Ожидаемый результат: какая таблица должна получиться', 'data-guide': 'expected' }, I('eye', 18), h('span.bl', 'Ожидаемый результат')),
+      exam ? null : solBtn, schemaBtn);
     main.appendChild(btns);
     main.appendChild(pvArea);
     box.appendChild(fb);
@@ -68,39 +74,59 @@
     applySchema();
     function run(sql) {
       if (!sql.trim()) { U.toast('Редактор пуст', 'warn'); return; }
-      var res = A.runSQL(sql, { pack: packId });
-      Grid.renderRun(resArea, res, { trace: true });
+      var res = write ? A.runCopy(sql, { pack: packId, setup: task.setup }) : A.runSQL(sql, { pack: packId });
+      Grid.renderRun(resArea, res, exam ? {} : { trace: true, live: { sql: sql, pack: packId } });
       saveDraft();
     }
     var saveDraft = U.debounce(function () {
       if (!A.user) return;   // успели выйти из учётной записи
+      if (hold) { if (hold.save) hold.save(ed.getValue()); return; }
       var x = A.user.items[task.id] || (A.user.items[task.id] = { ok: false, tries: 0 }); x.sql = ed.getValue(); A.save();
     }, 800);
     function check() {
       var sql = ed.getValue();
       // пустой редактор (или одни комментарии) — это не попытка: не портим «с первой попытки» и счётчики
       if (!G.Checker.stripCode(sql).trim()) { U.toast('Сначала напишите запрос', 'warn'); ed.focus(); return; }
-      A.user.stats.checks++;
-      var r = G.Checker.check(task, sql, db, xo);
-      if (r.res) Grid.renderRun(resArea, r.res, { trace: true });
+      if (!hold) A.user.stats.checks++;
+      var r = G.Checker.check(task, sql, db, write ? Object.assign({ diff: true, trace: true }, xo) : xo);
+      if (r.res && r.diff) r.res.diff = r.diff;
+      if (r.res && r.res.changed) A.user.stats.writes = (A.user.stats.writes || 0) + 1;
+      if (r.res) Grid.renderRun(resArea, r.res, { trace: true, live: { sql: sql, pack: packId } });
       tries++;
-      var rec = A.recordAttempt(task.id, r.ok, { sql: sql, kind: o.kind || 'task', xp: o.xp, why: o.why || 'за задание', title: o.title || task.title });
+      var rec = hold ? { first: true, item: { firstTry: tries === 1 && !helped } } : A.recordAttempt(task.id, r.ok, { sql: sql, kind: o.kind || 'task', xp: o.xp, why: o.why || 'за задание', title: o.title || task.title });
       U.clear(fb);
+      if (hold && hold.check) hold.check(r.ok, helped, tries);
       if (r.ok) {
         box.classList.add('solved'); U.clear(status); status.appendChild(I('check-circle', 16)); status.appendChild(document.createTextNode('решено'));
-        fb.appendChild(h('div.fb.ok', h('b', rec.first && rec.item.firstTry ? 'Отлично, с первой попытки! ' : 'Верно! '), 'Результат совпадает с эталоном.'));
+        fb.appendChild(h('div.fb.ok', h('b', rec.first && rec.item.firstTry ? 'Отлично, с первой попытки! ' : 'Верно! '), write ? 'База стала такой, какой нужно.' : 'Результат совпадает с эталоном.'));
         var det = h('details.sol', h('summary', 'Посмотреть эталонное решение'));
         var p = h('pre.code'); p.innerHTML = G.highlightSQL(task.solution); det.appendChild(p);
         if (task.explain) det.appendChild(richHtml(task.explain));
         fb.appendChild(det);
         if (o.onSolved) o.onSolved();
       } else {
-        fb.appendChild(h('div.fb.bad', h('b', 'Пока не то. '), r.msg));
+        fb.appendChild(h('div.fb.bad', h('b', 'Пока не то. '), r.msg,
+          (write ? r.probe || (r.exp && r.res && !r.res.error && r.res.changed) : r.exp) && G.Live ? h('div.row-btns.small-gap', h('button.btn.small', { type: 'button', title: write ? 'Сравнить базу после вашего скрипта с базой после решения' : 'Сравнить с решением: лишние и недостающие строки, сколько строк осталось после каждого шага', onclick: function () { G.Live.compare(task, sql, packId); } }, I('search', 16), 'Где расхождение')) : null));
         if (tries >= C.config.solutionAfterTries && !it.ok) solBtn.classList.add('pulse');
       }
     }
-    function hint() { A.user.stats.hints++; A.save(); U.clear(fb); fb.appendChild(h('div.fb.hint', h('b', 'Подсказка: '), richHtml(task.hint))); }
+    function hint() { helped = true; if (!hold) { A.user.stats.hints++; A.save(); } U.clear(fb); fb.appendChild(h('div.fb.hint', h('b', 'Подсказка: '), richHtml(task.hint))); }
+    // Задача на изменение: показываем не запрос, а то, какой должна стать база
+    function expectedWrite() {
+      var x = G.Checker.expected(task, db, xo), info = h('div.fb.info', h('b', 'Такой должна стать база после вашего скрипта:')), n = 0;
+      U.clear(fb); fb.appendChild(info);
+      if (x.result) { fb.appendChild(h('div.rs-title', 'Скрипт должен вывести')); fb.appendChild(Grid.table(x.result.columns, x.result.rows, x.result.kinds, { max: 50 })); }
+      x.items.forEach(function (p) {
+        if (p.error) { fb.appendChild(h('div.exp-err', I('shield', 17), h('div', p.msg ? h('div', p.msg) : null, h('span.muted.small', 'Такая команда должна закончиться ошибкой ' + p.error.number + ':'), code(p.sql)))); return; }
+        if (n++ > 3) return;
+        fb.appendChild(h('div.rs-title', (p.name && !/^(sys|INFORMATION_SCHEMA)\./i.test(p.name) ? 'Таблица ' + p.name : 'Как устроена база') + ' · ' + p.rs.rows.length + ' ' + U.plural(p.rs.rows.length, 'строка', 'строки', 'строк')));
+        fb.appendChild(Grid.table(p.rs.columns, p.rs.rows, p.rs.kinds, { max: 50 }));
+      });
+      if (!x.items.length && !x.result && x.diff && G.DbDiff) fb.appendChild(G.DbDiff.view(x.diff));
+    }
+    function code(sql) { var p = h('pre.code'); p.innerHTML = G.highlightSQL(sql); return p; }
     function expected() {
+      if (write) { expectedWrite(); return; }
       var res = T.execute(task.solution, db, xo);
       U.clear(fb);
       var rs = res.results[res.results.length - 1];
@@ -108,14 +134,17 @@
       if (rs) fb.appendChild(Grid.table(rs.columns, rs.rows, rs.kinds, { max: 50 }));
     }
     async function showSolution() {
-      var cur = A.item(task.id) || {};
-      if (!cur.ok && tries < C.config.solutionAfterTries) {
+      var cur = hold ? {} : A.item(task.id) || {};
+      if (!cur.ok && !hold && tries < C.config.solutionAfterTries) {
         var ok = await U.confirm('Показать решение?', 'Попробуйте ещё — вы сделали ' + tries + ' ' + U.plural(tries, 'попытку', 'попытки', 'попыток') + '. Если открыть решение сейчас, за задание будет начислена только треть XP.', 'Показать');
         if (!ok) return;
       }
-      var x = A.user.items[task.id] || (A.user.items[task.id] = { ok: false, tries: tries });
-      if (!x.ok) x.usedSolution = true;
-      A.user.stats.solutionsShown++; A.save();
+      helped = true;
+      if (!hold) {
+        var x = A.user.items[task.id] || (A.user.items[task.id] = { ok: false, tries: tries });
+        if (!x.ok) x.usedSolution = true;
+        A.user.stats.solutionsShown++; A.save();
+      }
       U.clear(fb);
       var p = h('pre.code'); p.innerHTML = G.highlightSQL(task.solution);
       fb.appendChild(h('div.fb.info', h('b', 'Решение: '), 'разберите его, затем напишите или вставьте в редактор и нажмите «Проверить».', p,
@@ -124,6 +153,10 @@
     }
     return box;
   };
+
+  // Пометка у задач и примеров, которые меняют данные
+  function copyNote() { return h('div.copy-note', { 'data-guide': 'copy-note' }, I('copy', 15), h('span', 'Работает на копии базы: исходные данные не изменятся')); }
+  A.copyNote = copyNote;
 
   /* Просмотр первых строк таблицы под редактором */
   A.showPreviewIn = function (area, pack, name) {
@@ -219,23 +252,26 @@
     return box;
   };
 
-  /* ================= Пример с запуском ================= */
+  /* ================= Пример с запуском =================
+     s: { sql, html, after, pack, autorun, noTrace, write, setup } — шаг урока или пример справочника.
+     write — пример меняет данные: каждый запуск идёт на свежей копии базы (setup + запрос) */
   A.exampleBox = function (s) {
     var box = h('div.example');
     if (s.html) box.appendChild(richHtml(s.html));
-    var res = h('div.task-res');
-    var ex = A.pack(s.pack);
+    if (s.write) box.appendChild(copyNote());
+    var res = h('div.task-res'), onCopy = !!(s.write || s.setup), noTrace = s.noTrace || !!s.write;
+    var ex = s.setup ? A.packAfter(A.pack(s.pack), s.setup) : A.pack(s.pack);
     var ed = G.Editor.create(box, { value: s.sql, minLines: 3, schema: ex && ex.tables, onRun: function (x) { run(x.sql); } });
     box.appendChild(h('div.task-btns', { 'data-guide': 'example-btns' },
       h('button.btn.primary', { onclick: function () { run(ed.getValue()); }, title: 'Выполнить пример (F5 или Ctrl+Enter)' }, I('play', 16), 'Выполнить'),
-      s.noTrace ? null : h('button.btn', { onclick: function () { run(ed.getValue(), true); }, title: 'Пошагово: как SQL Server обрабатывает запрос, шаг за шагом' }, 'Пошагово'),
+      noTrace ? null : h('button.btn', { onclick: function () { run(ed.getValue(), true); }, title: 'Пошагово: как SQL Server обрабатывает запрос, шаг за шагом' }, 'Пошагово'),
       h('button.btn.ghost', { onclick: function () { ed.setValue(s.sql); U.clear(res); }, title: 'Вернуть исходный текст примера' }, 'Вернуть пример'),
       h('span.muted.small', 'Пример можно менять — экспериментируйте!')));
     box.appendChild(res);
     if (s.after) box.appendChild(richHtml(s.after));
     function run(sql, trace) {
-      var r = A.runSQL(sql, { pack: s.pack });
-      Grid.renderRun(res, r, { trace: !s.noTrace, showTrace: trace });
+      var r = onCopy ? A.runCopy(sql, { pack: s.pack, setup: s.setup }) : A.runSQL(sql, { pack: s.pack });
+      Grid.renderRun(res, r, { trace: !noTrace, showTrace: trace, live: noTrace || onCopy ? null : { sql: sql, pack: s.pack } });
     }
     if (s.autorun) setTimeout(function () { run(ed.getValue()); }, 0);
     return box;
@@ -380,11 +416,12 @@
     var page = h('div.page.task-page'); view.appendChild(page);
     page.appendChild(h('div.crumbs', h('a', { href: '#/home' }, 'Курс'), packCrumb(m.pack), ' › ', h('a', { href: A.modHref(m) }, 'Модуль ' + m.num), ' › Домашнее задание'));
     page.appendChild(h('h1', 'Домашнее задание: ' + m.title));
-    page.appendChild(richHtml(m.hwIntro || '<p>Задачи посложнее, чем в уроках, и ближе к реальной работе аналитика. Подсказки есть, но сначала попробуйте сами. Решение можно открыть после нескольких попыток.</p>'));
+    page.appendChild(richHtml(m.hwIntro || '<p>Задачи посложнее, чем в уроках, и ближе к реальной работе. Подсказки есть, но сначала попробуйте сами. Решение можно открыть после нескольких попыток.</p>'));
     (m.homework || []).forEach(function (t, i) {
       page.appendChild(A.taskBox(t, { kind: 'hw', xp: C.config.xp.hw, tag: 'ДЗ ' + m.num + '.' + (i + 1), title: t.title, why: 'за домашнее задание', minLines: 6 }));
     });
-    var pm = A.packModules(A.pack(m.pack)), nm = pm[pm.indexOf(m) + 1];
+    var pm = A.myModules(A.pack(m.pack)); if (pm.indexOf(m) < 0) pm = A.packModules(A.pack(m.pack));
+    var nm = pm[pm.indexOf(m) + 1];
     page.appendChild(h('div.lesson-nav', h('a.btn', { href: A.modHref(m) }, [I('arrow-left', 18), 'К модулю']), nm ? h('a.btn.primary', { href: A.modHref(nm) }, ['Следующий модуль', I('arrow-right', 18)]) : h('a.btn.primary', { href: '#/trainer' }, ['В тренажёр', I('arrow-right', 18)])));
   });
 
@@ -433,14 +470,32 @@
     ['date', 'Даты', /\b(?:DATEADD|DATEDIFF|DATEPART|DATENAME|YEAR|MONTH|DAY|EOMONTH|GETDATE|SYSDATETIME|DATEFROMPARTS|DATETRUNC)\s*\(/i],
     ['str', 'Строки', /\b(?:LEN|UPPER|LOWER|LEFT|RIGHT|SUBSTRING|CHARINDEX|PATINDEX|REPLACE|CONCAT|CONCAT_WS|TRIM|LTRIM|RTRIM|STUFF|REVERSE|REPLICATE)\s*\(/i],
     ['cast', 'CAST / CONVERT', /\b(?:TRY_)?(?:CAST|CONVERT)\s*\(|\bFORMAT\s*\(/i],
-    ['var', 'Переменные и #таблицы', /\bDECLARE\b|#\w+/i]
+    ['var', 'Переменные и #таблицы', /\bDECLARE\b|#\w+/i],
+    // дальше — команды разработчика и администратора: их кнопки видны, когда в отборе есть задачи этих частей
+    ['insert', 'INSERT', /\bINSERT\b/i],
+    ['update', 'UPDATE', /\bUPDATE\s+(?!STATISTICS\b)/i],
+    ['delete', 'DELETE', /\b(?:DELETE|TRUNCATE)\b/i],
+    ['merge', 'MERGE', /\bMERGE\b/i],
+    ['table', 'CREATE / ALTER TABLE', /\b(?:CREATE|ALTER)\s+TABLE\b/i],
+    ['keys', 'Ключи и ограничения', /\b(?:PRIMARY\s+KEY|FOREIGN\s+KEY|REFERENCES|UNIQUE|CHECK\s*\(|DEFAULT)\b/i],
+    ['view', 'Представления', /\b(?:CREATE|ALTER)\s+(?:OR\s+ALTER\s+)?VIEW\b/i],
+    ['proc', 'Процедуры', /\bPROC(?:EDURE)?\b|\bEXEC(?:UTE)?\b/i],
+    ['func', 'Свои функции', /\b(?:CREATE|ALTER)\s+(?:OR\s+ALTER\s+)?FUNCTION\b/i],
+    ['trigger', 'Триггеры', /\bTRIGGER\b/i],
+    ['flow', 'IF / WHILE / TRY', /\b(?:IF\s+(?!EXISTS\s+#)|WHILE\b|BEGIN\s+TRY\b)/i],
+    ['tran', 'Транзакции', /\b(?:BEGIN|COMMIT|ROLLBACK)\s+TRAN/i],
+    ['index', 'Индексы', /\bINDEX\b/i],
+    ['json', 'JSON / XML', /\bJSON|\bFOR\s+XML\b|\bOPENJSON\b/i],
+    ['grant', 'Права', /\b(?:GRANT|REVOKE|DENY|CREATE\s+(?:LOGIN|USER|ROLE))\b/i],
+    ['backup', 'Копии', /\b(?:BACKUP|RESTORE)\b/i],
+    ['sys', 'Служебные представления', /\bsys\.\w+|\bINFORMATION_SCHEMA\b/i]
   ];
-  var CMD_NAME = {}; CMDS.forEach(function (c) { CMD_NAME[c[0]] = c[1]; });
+  var BASE_CMDS = 24, CMD_NAME = {}; CMDS.forEach(function (c) { CMD_NAME[c[0]] = c[1]; });
   A.trainerCmds = CMDS.map(function (c) { return { id: c[0], title: c[1] }; });
   // Какие команды есть в решении задачи: { where: 1, join: 1, … } (считается один раз)
   A.taskCmds = function (t) {
     if (t._cmds) return t._cmds;
-    var code = G.Checker.stripCode(t.solution || ''), out = {};
+    var code = G.Checker.stripCode(t.solution || '').replace(/\bON\s+(?:DELETE|UPDATE)\b/gi, ' '), out = {};
     CMDS.forEach(function (c) {
       // подзапрос — SELECT в скобках, но не тело CTE («WITH x AS (SELECT …)» — это отдельная команда)
       var hit = c[2] ? c[2].test(code) : /\(\s*SELECT\b/i.test(code.replace(/\bAS\s*\(\s*SELECT\b/gi, ' '));
@@ -462,9 +517,14 @@
     var packs = A.activePacks().filter(function (p) { return p.trainer.length; });
     var cur = pf === 'all' ? null : (pf && A.pack(pf) ? pf : (A.user.settings.trainerPack && packs.some(function (p) { return p.id === A.user.settings.trainerPack; }) ? A.user.settings.trainerPack : null));
     if (cur && packs.every(function (p) { return p.id !== cur; }) && A.pack(cur)) packs.push(A.pack(cur));
-    var tasks = cur ? A.pack(cur).trainer : A.trainerTasks();
-    return { packs: packs, cur: cur, tasks: tasks };
+    var tasks = cur ? A.myTrainer(A.pack(cur)) : A.trainerTasks(), all = tasks;
+    // части курса: выбор есть, когда у задач их больше одной (у направления «Аналитик» — одна)
+    var parts = C.parts.filter(function (x) { return all.some(function (t) { return partOf(t) === x.id; }); }), part = A.user.settings.trainerPart;
+    if (parts.length < 2 || !parts.some(function (x) { return x.id === part; })) part = null;
+    if (part) tasks = all.filter(function (t) { return partOf(t) === part; });
+    return { packs: packs, cur: cur, tasks: tasks, all: all, parts: parts, part: part };
   }
+  function partOf(t) { return t.part || 'base'; }
   A.route(/^#\/trainer(?:\/(\d))?(?:\/([\w-]+))?$/, function (view, lv, pf) {
     var page = h('div.page'); view.appendChild(page);
     if (pf) { A.user.settings.trainerPack = pf === 'all' ? null : pf; A.save(); }
@@ -474,8 +534,15 @@
     if (sc.packs.length > 1) {
       var chips = h('div.chips.pack-chips', { 'data-guide': 'pack-chips' });
       chips.appendChild(h('a.chip' + (!sc.cur ? '.on' : ''), { href: '#/trainer/0/all' }, 'Все базы (' + A.trainerTasks().length + ')'));
-      sc.packs.forEach(function (p) { chips.appendChild(h('a.chip' + (sc.cur === p.id ? '.on' : ''), { href: '#/trainer/0/' + p.id }, I.pack(p, 'sm'), p.title + ' · ' + p.trainer.length)); });
+      sc.packs.forEach(function (p) { chips.appendChild(h('a.chip' + (sc.cur === p.id ? '.on' : ''), { href: '#/trainer/0/' + p.id }, I.pack(p, 'sm'), p.title + ' · ' + A.myTrainer(p).length)); });
       page.appendChild(chips);
+    }
+    if (sc.parts.length > 1) {
+      var setPart = function (id) { A.user.settings.trainerPart = id; A.save(); A.dispatch(); };
+      page.appendChild(h('div.seg.part-seg', { 'data-guide': 'trainer-parts', role: 'group', 'aria-label': 'Часть курса' }, [{ id: null, title: 'Все задачи' }].concat(sc.parts).map(function (x) {
+        var n = x.id ? sc.all.filter(function (t) { return partOf(t) === x.id; }).length : sc.all.length;
+        return h('button.seg-btn' + (x.id === sc.part ? '.active' : ''), { type: 'button', title: x.short || 'Задачи всех частей вашего направления', 'aria-pressed': String(x.id === sc.part), onclick: function () { setPart(x.id); } }, x.title, h('span.chip-n', String(n)));
+      })));
     }
     if (!tasks.length) { page.appendChild(h('div.card.pad', 'В выбранных базах нет задач тренажёра. ', h('a', { href: '#/packs' }, 'Выбрать другие базы'))); return; }
     // --- фильтр по командам: остаются задачи, в решении которых есть все отмеченные команды
@@ -484,9 +551,10 @@
     var setCmds = function (list) { A.user.settings.trainerCmds = list; A.save(); A.dispatch(); };
     var cmdBox = h('div.cmd-filter', { 'data-guide': 'cmd-filter' }, h('div.cmd-cap', I('filter', 15), h('span', 'Команды в решении'),
       U.info('Фильтр по командам', function () { return h('div', h('p', 'Отметьте одну или несколько команд — останутся задачи, в эталонном решении которых есть все отмеченные. Например, ', h('code', 'WHERE'), ' + ', h('code', 'JOIN'), ' покажет задачи, где нужно и соединять таблицы, и отбирать строки.'), h('p.muted', 'Число на кнопке — сколько задач останется, если добавить эту команду. Ту же задачу часто можно решить и по-другому: фильтр смотрит только на эталон.')); })));
-    var cmdChips = h('div.chips.cmd-chips');
-    CMDS.forEach(function (c) {
+    var cmdChips = h('div.chips.cmd-chips'), more = allTasks.some(function (t) { return t.m; });
+    CMDS.forEach(function (c, ci) {
       var id = c[0], on = cmds.indexOf(id) >= 0;
+      if (ci >= BASE_CMDS && !more && !on) return;
       var n = on ? tasks.length : byCmds(tasks, [id]).length;
       if (!n && !on) return;
       cmdChips.appendChild(h('button.chip.cmd' + (on ? '.on' : ''), { type: 'button', 'aria-pressed': on ? 'true' : 'false', title: on ? 'Убрать из фильтра' : 'Добавить в фильтр',
@@ -510,7 +578,7 @@
     C.trainer.levels.forEach(function (info, i) {
       var n = i + 1, lt = tasks.filter(function (t) { return t.level === n; }), d = lt.filter(function (t) { return A.isDone(t.id); }).length;
       levels.appendChild(h('a.lvl-card.l' + n + (n === cur ? '.active' : '') + (!lt.length ? '.empty' : ''), { href: '#/trainer/' + n + suffix },
-        h('div.lvl-n', 'Уровень ' + n), h('div.lvl-name', info.name), h('div.muted.small', info.desc),
+        h('div.lvl-n', 'Уровень ' + n), h('div.lvl-name', info.name), h('div.muted.small', sc.part && sc.part !== 'base' ? '' : info.desc),
         h('div.lvl-p', d + '/' + lt.length), h('div.pbar', h('div', { style: { width: (lt.length ? d * 100 / lt.length : 0) + '%' } }))));
     });
     page.appendChild(levels);
@@ -549,66 +617,6 @@
       i < lt.length - 1 ? h('a.btn.primary', { href: '#/t/' + encodeURIComponent(lt[i + 1].id) }, ['Следующая', I('arrow-right', 18)]) : h('a.btn.primary', { href: '#/trainer/' + Math.min(t.level + 1, C.trainer.levels.length) + suffix }, ['Следующий уровень', I('arrow-right', 18)])));
   });
 
-  /* ================= Песочница ================= */
-  A.route(/^#\/sandbox(?:\/([\w-]+))?$/, function (view, pid) {
-    var u = A.user;
-    var packs = A.activePacks().slice();
-    if (pid && A.pack(pid) && packs.indexOf(A.pack(pid)) < 0) packs.push(A.pack(pid));
-    var cur = pid && A.pack(pid) ? A.pack(pid) : (A.pack(u.settings.sandboxDb) && packs.indexOf(A.pack(u.settings.sandboxDb)) >= 0 ? A.pack(u.settings.sandboxDb) : packs[0]);
-    var page = h('div.page.wide'); view.appendChild(page);
-    var dbSel = h('select.inp.db-sel', { title: 'Текущая база данных (как в SSMS). Можно переключать командой USE ИмяБазы;' }, P.all().filter(function (p) { return packs.indexOf(p) >= 0; }).map(function (p) { return h('option', { value: p.id }, p.dbName + ' — ' + p.title); }));
-    dbSel.value = cur.id;
-    page.appendChild(h('div.card-head', h('h1', 'Песочница'), h('div.sb-tools', h('label.inline.db-pick', { 'data-guide': 'db-pick' }, I('database', 18), dbSel), U.info('Как пользоваться песочницей', function () { return h('p', 'Свободные запросы к учебной базе. F5 / Ctrl+Enter — выполнить; выделите часть текста, чтобы выполнить только её.' + (P.all().length > 1 ? ' К таблице другой базы обращайтесь по полному имени ' : ''), P.all().length > 1 ? [h('code', 'ИмяБазы.dbo.Таблица'), ' (базы: ' + P.all().map(function (p) { return p.dbName; }).join(', ') + ') или переключайтесь командой ', h('code', 'USE ИмяБазы;'), '.'] : null); }))));
-    var lay = h('div.sandbox'); page.appendChild(lay);
-    var main = h('div.sb-main'), res = h('div.task-res', { 'data-guide': 'result' }), pvArea = h('div.tw-preview');
-    var ed, side;
-    lay.appendChild(main);
-    function drawSide() {
-      var ns = h('div.tw-side.sb-side', { 'data-guide': 'schema-panel' }, G.SchemaPanel.create(cur, { onPick: function (name) { ed.insert(name); ed.focus(); }, onPreview: function (name) { A.showPreviewIn(pvArea, cur, name); } }).el);
-      if (side) lay.replaceChild(ns, side); else lay.appendChild(ns); side = ns;
-      U.clear(pvArea);
-    }
-    var sel = h('select.inp', { title: 'Готовые примеры запросов к этой базе', 'data-guide': 'examples' });
-    function drawExamples() {
-      U.clear(sel);
-      sel.appendChild(h('option', { value: '' }, cur.examples.length ? 'Вставить пример…' : 'Примеров нет'));
-      cur.examples.forEach(function (p, i) { sel.appendChild(h('option', { value: i }, p.title)); });
-    }
-    sel.addEventListener('change', function () { if (sel.value !== '') { ed.setValue(cur.examples[+sel.value].sql); sel.value = ''; } });
-    function setCur(p, keepUrl) {
-      cur = p; u.settings.sandboxDb = p.id; A.save();
-      dbSel.value = p.id; drawSide(); drawExamples(); ed.setSchema(p.tables);
-      if (!keepUrl) history.replaceState(null, '', '#/sandbox/' + p.id);
-    }
-    dbSel.addEventListener('change', function () { setCur(A.pack(dbSel.value)); });
-    var save = U.debounce(function () { u.sandbox = ed.getValue(); A.save(); }, 800);
-    ed = G.Editor.create(main, { value: u.sandbox, minLines: 10, maxLines: 30, schema: cur.tables, onRun: function (s) { run(s.sql); }, onChange: save });
-    ed.el.setAttribute('data-guide', 'editor');
-    // для экскурсии «Таблица результата»: если редактор пуст — подставить простой запрос; затем выполнить
-    A.sandboxDemo = function () {
-      if (!document.body.contains(lay)) return false;
-      if (!ed.getValue().trim()) ed.setValue('SELECT TOP (20) *\nFROM ' + cur.tables[0].name + ';');
-      run(ed.getValue());
-      return true;
-    };
-    main.appendChild(h('div.task-btns', h('button.btn.primary', { onclick: function () { ed.run(); }, title: 'Выполнить (F5 или Ctrl+Enter). Если выделить часть текста — выполнится только она', 'data-guide': 'run' }, I('play', 16), 'Выполнить'), h('button.btn', { onclick: function () { run(ed.getValue(), true); }, title: 'Выполнить по шагам: FROM → WHERE → GROUP BY → …', 'data-guide': 'trace' }, I('list', 18), 'Пошагово'),
-      h('button.btn.ghost.aux.m-only', { title: 'Схема базы: таблицы и столбцы', 'data-guide': 'schema-btn', onclick: function () { A.schemaSheet(cur, function (text) { ed.insert(text); }); } }, I('schema', 18), h('span.bl', 'Схема')), sel));
-    main.appendChild(pvArea);
-    main.appendChild(res);
-    drawSide(); drawExamples();
-    u.settings.sandboxDb = cur.id;
-    function run(sql, trace) {
-      var r = A.runSQL(sql, { sandbox: true, pack: cur.id });
-      Grid.renderRun(res, r, { trace: true, showTrace: trace });
-      // USE переключает базу, как в SSMS
-      var used = r.session && r.session.db && r.session.db.name;
-      if (used && used !== cur.dbName) {
-        var np = P.all().filter(function (p) { return p.dbName === used; })[0];
-        if (np) { if (packs.indexOf(np) < 0) { packs.push(np); dbSel.appendChild(h('option', { value: np.id }, np.dbName + ' — ' + np.title)); } setCur(np); U.toast('Текущая база: <b>' + U.esc(np.dbName) + '</b>', 'ok', 1800); }
-      }
-    }
-  });
-
   /* ================= Схема базы ================= */
   A.route(/^#\/schema(?:\/([\w-]+))?$/, function (view, pid) {
     var packs = A.activePacks().slice();
@@ -634,23 +642,5 @@
       pack.relations.forEach(function (r) { rel.appendChild(h('div', h('code', r[0]), ' → ', h('code', r[1]))); });
       page.appendChild(rel);
     }
-  });
-
-  /* ================= Справочник ================= */
-  A.route(/^#\/cheat$/, function (view) {
-    var page = h('div.page'); view.appendChild(page);
-    page.appendChild(h('h1', 'Справочник T-SQL (SELECT)'));
-    page.appendChild(h('p.muted', 'Короткие шпаргалки по всем темам курса. Примеры написаны для базы Bank (Учебный банк). Нажмите «Копировать», чтобы вставить пример в песочницу или SSMS.'));
-    var toc = h('div.chips', { 'data-guide': 'cheat-toc' }); page.appendChild(toc);
-    (G.CHEAT || []).forEach(function (sec, i) {
-      var id = 'cs' + i;
-      toc.appendChild(h('a.chip', { href: '#/cheat', onclick: function (e) { e.preventDefault(); U.qs('#' + id).scrollIntoView({ behavior: 'smooth' }); } }, sec.title));
-      var card = h('div.card.pad.cheat#' + id, h('h2', sec.title));
-      sec.items.forEach(function (it) {
-        var p = h('pre.code'); p.innerHTML = G.highlightSQL(it.sql);
-        card.appendChild(h('div.cheat-item', h('div.ci-h', h('b', it.h), h('button.btn.small.ghost', { title: 'Скопировать пример — вставьте его в песочницу', 'data-guide': 'cheat-copy', onclick: function () { U.copy(it.sql).then(function (ok) { if (ok) U.toast('Скопировано', 'ok', 1200); else U.toast('Не удалось скопировать — выделите текст примера и нажмите Ctrl+C', 'warn', 4500); }); } }, 'Копировать')), p, it.note ? richHtml(it.note) : null));
-      });
-      page.appendChild(card);
-    });
   });
 })(window);

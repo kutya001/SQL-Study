@@ -152,7 +152,7 @@
     this.custom = false;
     if (useSaved) {
       var saved = null;
-      try { saved = JSON.parse(localStorage.getItem('sqlkurs.erd.' + this.pack.id) || 'null'); } catch (e) { }
+      try { saved = JSON.parse(localStorage.getItem('sqlkurs.erd.' + (this.pack.layoutId || this.pack.id)) || 'null'); } catch (e) { }
       if (saved && saved.pos && nodes.every(function (n) { var p = saved.pos[n.name]; return p && isFinite(p[0]) && isFinite(p[1]); })) {
         nodes.forEach(function (n) { n.x = saved.pos[n.name][0]; n.y = saved.pos[n.name][1]; });
         this.custom = true; return;
@@ -182,11 +182,11 @@
   P.savePos = function () {
     var pos = {};
     this.nodes.forEach(function (n) { pos[n.name] = [Math.round(n.x), Math.round(n.y)]; });
-    try { localStorage.setItem('sqlkurs.erd.' + this.pack.id, JSON.stringify({ v: 1, pos: pos })); } catch (e) { }
+    try { localStorage.setItem('sqlkurs.erd.' + (this.pack.layoutId || this.pack.id), JSON.stringify({ v: 1, pos: pos })); } catch (e) { }
     this.custom = true; this.syncBar();
   };
   P.resetPos = function () {
-    try { localStorage.removeItem('sqlkurs.erd.' + this.pack.id); } catch (e) { }
+    try { localStorage.removeItem('sqlkurs.erd.' + (this.pack.layoutId || this.pack.id)); } catch (e) { }
     this.arrange(false); this.pin = null; this.home(); this.syncBar();
   };
 

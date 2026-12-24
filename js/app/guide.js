@@ -64,11 +64,11 @@
     });
   }
   Guide.usable = function (id) { return byId[id] ? usable(byId[id]) : []; };
-  // Метки шагов, чьи элементы сейчас не найдены на странице (для проверки: tools/ui-smoke.py)
+  // Метки шагов, чьи элементы сейчас не найдены на странице (для проверки: tools/ui-smoke.py); шаги с maybe не в счёт
   Guide.missing = function (id) {
     var t = byId[id], m = mobile();
     if (!t) return ['нет экскурсии ' + id];
-    return t.steps.filter(function (s) { return s.at && !(s.only === 'desktop' && m) && !(s.only === 'mobile' && !m) && !find(s); }).map(function (s) { return s.at; });
+    return t.steps.filter(function (s) { return s.at && !s.maybe && !(s.only === 'desktop' && m) && !(s.only === 'mobile' && !m) && !find(s); }).map(function (s) { return s.at; });
   };
   // Экскурсия страницы с данным адресом
   Guide.pageTour = function (hash) {

@@ -1,12 +1,12 @@
 /* Анимации уроков: сборка кадров (глобальный объект SceneKit). Без интерфейса — работает и в браузере, и в Node
    (tools/validate-scenes.js). Сценарии — content/scenes/*.js, показ — js/app/scenes.js.
 
-   Сценарий = список кадров. Кадр: { say: пояснение, hl: какой кусок запроса подсветить, blocks: [блоки], links: [линии], ask: вопрос перед показом этого кадра }.
+   Сценарий = список кадров. Кадр: { say: пояснение, hl: какой кусок запроса подсветить (текст или [начало, конец]), blocks: [блоки], links: [линии], ask: вопрос перед показом этого кадра }.
    Вопрос: { q, o: [верный ответ, неверные…], why } или { pick: 'что нажать' } — ученик сам отмечает строки, верные помечены в кадре s: 'ok'.
    У каждого элемента блока есть ключ. Элемент с тем же ключом в соседних кадрах плавно переезжает на новое место;
    from: 'блок/ключ' — новый элемент вылетает из другого (если он уже был на экране, from не нужен). Поэтому сценарий описывает только «что на экране», а не движение.
    Блоки:
-     table  { id, name, cols, rows: [{ k, c: [ячейки], s, tag, hc: [номера ярких ячеек], g: номер цвета группы, from }], hot: [номера столбцов] }
+     table  { id, name, cols, rows: [{ k, c: [ячейки], s, tag, hc: [номера ярких ячеек], g: номер цвета группы, from }], hot: [номера столбцов], note: подпись под таблицей }
      zones  { id, boxes: [{ k, t, sum, s, items: [{ k, t, s, from }] }] }
      tape   { id, name, items: [{ k, t, s, n: подпись под клеткой, from }] }
      axis   { id, name, min, max, ticks: [[x, подпись]], pts: [{ k, x, t, s }], spans: [{ k, a, b, t, s }] }
@@ -39,8 +39,11 @@
       var cols = spec[n].cols.split(/,(?![^(]*\))/).map(function (c) { var p = c.trim().split(/\s+/); return { name: p[0], type: typeOf(p[1] || 'text') }; });
       db.tables[n.toLowerCase()] = { name: n, columns: cols, rows: spec[n].rows.map(function (r) { return r.map(function (v, i) { var k = cols[i].type.kind; return v !== null && typeof v === 'string' && (k === 'date' || k === 'datetime') ? T.parseDateStr(v, k) : v; }); }) };
     });
+    var pks = {}, rel = []; Object.keys(spec).forEach(function (n) { if (spec[n].pk) pks[n] = spec[n].pk; Object.keys(spec[n].fk || {}).forEach(function (c) { rel.push([n + '.' + c, spec[n].fk[c]]); }); });
+    db.name = 'Demo'; T.attachKeys(db, pks, rel);
     return db;
   };
+  K.NOW = Date.UTC(2026, 10, 2, 10, 0, 0);   // «сейчас» в сценах — одно и то же для всех
   K.show = function (v) { return v === null || v === undefined ? 'NULL' : String(v); };
 
   // Контекст одного показа: p — выбранные параметры
@@ -51,6 +54,21 @@
       if (r.error) return { err: r.error, cols: [], rows: [], text: 'Сообщение ' + r.error.number + ': ' + r.error.message };
       var rs = r.results[r.results.length - 1];
       return { cols: rs.columns.map(function (c) { return /Отсутствует имя/.test(c) ? '' : c; }), rows: rs.rows.map(function (x) { return x.map(K.show); }) };
+    };
+    /* Сцены, где данные меняются: W = X.work(); W.run('UPDATE …') — на своей копии базы, изменения копятся от вызова к вызову.
+       W.run → { err, cols, rows, msgs: [сообщения], errs: [ошибки] }; W.table('Clients') → { cols, rows } — что сейчас в таблице;
+       W.diff() → T.dbDiff с начала работы. Ключи таблиц сцены: { cols, rows, pk: 'ClientID', fk: { ClientID: 'Clients.ClientID' } }. */
+    X.work = function (setup) {
+      var base = T.cloneDb(db), W = { db: base }, start, S;
+      if (setup) { var r0 = T.execute(setup, base, { write: true, now: K.NOW }); if (r0.error) throw new Error('подготовка сцены: ' + r0.error.message); }
+      start = T.cloneDb(base); S = T.newSession(base, { write: true, now: K.NOW });
+      W.run = function (sql) {
+        var r = T.execute(sql, base, { session: S }), rs = r.results[r.results.length - 1];
+        return { err: r.error, text: r.error ? 'Сообщение ' + r.error.number + ': ' + r.error.message : '', errs: r.errors, msgs: r.messages, cols: rs ? rs.columns.map(function (c) { return /Отсутствует имя/.test(c) ? '' : c; }) : [], rows: rs ? rs.rows.map(function (x) { return x.map(K.show); }) : [] };
+      };
+      W.table = function (name) { return W.run('SELECT * FROM ' + name); };
+      W.diff = function () { return T.dbDiff(start, base); };
+      return W;
     };
     X.val = function (expr) { var r = X.run('SELECT ' + expr); return r.err ? r.text : r.rows[0][0]; };
     X.col = function (sql) { return X.run(sql).rows.map(function (r) { return r[0]; }); };
@@ -245,6 +263,6 @@
   K.markup = function (s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>'); };
   // Значения параметров по умолчанию и список вариантов
   K.options = function (p) { return p.o.map(function (x) { return Array.isArray(x) ? x : [x, x]; }); };
-  K.defaults = function (sc) { var d = {}; Object.keys(sc.params || {}).forEach(function (k) { d[k] = K.options(sc.params[k])[0][1]; }); return d; };
+  K.defaults = function (sc) { var d = {}; Object.keys(sc.params || {}).forEach(function (k) { d[k] = sc.params[k].def !== undefined ? sc.params[k].def : K.options(sc.params[k])[0][1]; }); return d; };
   K.build = function (sc, p) { return sc.build(K.context(Object.assign({}, G.SCENES.db, sc.db || {}), Object.assign(K.defaults(sc), p || {}))); };
 })(typeof window !== 'undefined' ? window : globalThis);

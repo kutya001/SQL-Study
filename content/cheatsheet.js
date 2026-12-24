@@ -39,6 +39,7 @@ window.CHEAT = [
       { h: 'Основные функции', sql: "SELECT LEN(N'Бишкек') AS L, UPPER(N'ош') AS U, TRIM('  x  ') AS T,\n       LEFT(N'Бишкек', 3) AS Lf, RIGHT(N'Бишкек', 3) AS Rt, SUBSTRING(N'Бишкек', 2, 3) AS Sub,\n       CHARINDEX('@', 'ivan@mail.kg') AS Pos, REPLACE('1 500', ' ', '') AS Rep;" },
       { h: 'Склейка', sql: "SELECT CONCAT(LastName, ' ', FirstName) AS Name,\n       CONCAT_WS(' ', LastName, FirstName, MiddleName) AS FullName\nFROM Clients;", note: 'CONCAT считает NULL пустой строкой и сам превращает числа в текст; оператор + с NULL даёт NULL.' },
       { h: 'Часть после символа', sql: "SELECT SUBSTRING(Email, CHARINDEX('@', Email) + 1, 100) AS Domain\nFROM Clients WHERE Email IS NOT NULL;" },
+      { h: 'Замена по символам: TRANSLATE', sql: "SELECT RawPhone, REPLACE(TRANSLATE(RawPhone, '+()- ', '#####'), '#', '') AS Digits\nFROM ImportRaw;", note: 'Второй и третий аргументы — одинаковой длины: первый символ меняется на первый, второй на второй. SQL Server 2017 и новее.' },
       { h: 'Число с разделителями', sql: "SELECT FORMAT(1234567.891, 'N2', 'ru-RU') AS Ru, FORMAT(1234567.891, 'N0', 'en-US') AS En;" }
     ]
   },
@@ -49,6 +50,7 @@ window.CHEAT = [
       { h: 'Сдвиг и разница', sql: "SELECT DATEADD(day, -7, CAST('20261031' AS DATE)) AS WeekAgo,\n       DATEADD(month, 1, CAST('20260131' AS DATE)) AS PlusMonth,\n       DATEDIFF(day, '20260101', '20261031') AS Days;", note: 'DATEDIFF считает пересечённые границы: DATEDIFF(year, \'20251231\', \'20260101\') = 1.' },
       { h: 'Точный возраст', sql: "SELECT BirthDate,\n       DATEDIFF(year, BirthDate, '20261101')\n         - CASE WHEN DATEADD(year, DATEDIFF(year, BirthDate, '20261101'), BirthDate) > '20261101' THEN 1 ELSE 0 END AS Age\nFROM Clients;" },
       { h: 'Дата текстом', sql: "SELECT CONVERT(VARCHAR(10), TransDate, 104) AS Ru,      -- 30.10.2026\n       CONVERT(VARCHAR(19), TransDate, 120) AS Iso,     -- 2026-10-30 20:30:40\n       FORMAT(TransDate, 'yyyy-MM') AS YearMonth\nFROM Transactions;" },
+      { h: 'Только время: TIME', sql: "SELECT TransactionID, CAST(TransDate AS TIME(0)) AS OpTime\nFROM Transactions\nWHERE CAST(TransDate AS TIME) >= '20:00';   -- вечерние операции за все дни", note: 'TIME(0) — без долей секунды. Дата отбрасывается, поэтому сравнивать можно только время со временем.' },
       { h: 'Параметры отчёта', sql: "DECLARE @From DATE = '20261001', @To DATE = '20261101';\nSELECT COUNT(*) AS Cnt FROM Transactions\nWHERE TransDate >= @From AND TransDate < @To;" }
     ]
   },
@@ -57,7 +59,9 @@ window.CHEAT = [
       { h: 'Агрегаты', sql: 'SELECT COUNT(*) AS Rows, COUNT(Phone) AS WithPhone, COUNT(DISTINCT City) AS Cities FROM Clients;', note: 'Все агрегаты, кроме COUNT(*), пропускают NULL. AVG по INT даёт INT — пишите AVG(x * 1.0).' },
       { h: 'GROUP BY + HAVING', sql: 'SELECT ClientID, COUNT(*) AS Cnt FROM Accounts\nGROUP BY ClientID\nHAVING COUNT(*) > 2;' },
       { h: 'Условная агрегация (сводная)', sql: "SELECT City,\n       SUM(CASE WHEN Gender = N'М' THEN 1 ELSE 0 END) AS Men,\n       SUM(CASE WHEN Gender = N'Ж' THEN 1 ELSE 0 END) AS Women\nFROM Clients GROUP BY City;" },
-      { h: 'Итоги ROLLUP + GROUPING', sql: "SELECT CASE WHEN GROUPING(Currency) = 1 THEN N'ИТОГО' ELSE Currency END AS Currency,\n       COUNT(*) AS Cnt\nFROM Accounts GROUP BY ROLLUP (Currency);" }
+      { h: 'Сводная таблица: PIVOT', sql: 'SELECT AccountType, [KGS], [USD], [EUR]\nFROM (SELECT AccountType, Currency, Balance FROM Accounts) AS s   -- только нужные столбцы!\nPIVOT (SUM(Balance) FOR Currency IN ([KGS], [USD], [EUR])) AS p;', note: 'Группировка идёт по всем столбцам источника, кроме двух названных. Пустая ячейка — NULL (у COUNT — 0).' },
+      { h: 'Столбцы обратно в строки: UNPIVOT', sql: 'SELECT ProductName, RateKind, Rate\nFROM LoanProducts\nUNPIVOT (Rate FOR RateKind IN (MinRate, MaxRate)) AS u;', note: 'NULL пропускается. Типы складываемых столбцов должны совпадать — иначе CAST в подзапросе.' },
+      { h: 'Итоги ROLLUP + GROUPING', sql: "SELECT CASE WHEN GROUPING(Currency) = 1 THEN N'ИТОГО' ELSE Currency END AS Currency,\n       COUNT(*) AS Cnt\nFROM Accounts GROUP BY ROLLUP (Currency);", note: 'В старых запросах встречается прежняя запись того же: GROUP BY Currency WITH ROLLUP.' }
     ]
   },
   {
@@ -81,6 +85,7 @@ window.CHEAT = [
     title: 'CTE и временные таблицы', items: [
       { h: 'CTE по шагам', sql: "WITH T AS (\n    SELECT AccountID, SUM(Amount) AS Turnover FROM Transactions GROUP BY AccountID\n)\nSELECT * FROM T WHERE Turnover > 1000000;" },
       { h: 'Календарь (рекурсия)', sql: "WITH Cal AS (\n    SELECT CAST('20261001' AS DATE) AS D\n    UNION ALL\n    SELECT DATEADD(day, 1, D) FROM Cal WHERE D < '20261031'\n)\nSELECT D FROM Cal\nOPTION (MAXRECURSION 400);" },
+      { h: 'Свой список прямо в запросе: VALUES', sql: "SELECT v.City, v.Region, COUNT(c.ClientID) AS Cnt\nFROM (VALUES (N'Ош', N'Юг'), (N'Узген', N'Юг'), (N'Каракол', N'Иссык-Куль')) AS v(City, Region)\nLEFT JOIN Clients c ON c.City = v.City\nGROUP BY v.City, v.Region;", note: 'Имена столбцов после псевдонима обязательны. Список слева и LEFT JOIN покажут, чего в базе нет.' },
       { h: 'Временная таблица', sql: "DROP TABLE IF EXISTS #Big;\nSELECT TransactionID, Amount INTO #Big FROM Transactions WHERE Amount > 100000;\nSELECT COUNT(*) AS Cnt FROM #Big;" }
     ]
   },
@@ -91,6 +96,14 @@ window.CHEAT = [
       { h: 'Топ-N в группе / последняя запись', sql: 'WITH R AS (\n    SELECT AccountID, TransDate, Amount,\n           ROW_NUMBER() OVER (PARTITION BY AccountID ORDER BY TransDate DESC, TransactionID DESC) AS rn\n    FROM Transactions\n)\nSELECT * FROM R WHERE rn = 1;', note: 'Фильтровать по оконной функции можно только во внешнем запросе (CTE/подзапрос).' },
       { h: 'LAG / LEAD', sql: "SELECT RateDate, Rate, Rate - LAG(Rate) OVER (ORDER BY RateDate) AS Diff\nFROM CurrencyRates WHERE Currency = 'USD';" },
       { h: 'Нарастающий итог и скользящее среднее', sql: 'SELECT AccountID, TransDate, Amount,\n       SUM(Amount) OVER (PARTITION BY AccountID ORDER BY TransDate\n                         ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS Running,\n       AVG(Amount) OVER (PARTITION BY AccountID ORDER BY TransDate\n                         ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS Avg3\nFROM Transactions;', note: 'Всегда указывайте рамку ROWS явно: рамка по умолчанию (RANGE) ведёт себя иначе при одинаковых значениях.' }
+    ]
+  },
+  {
+    title: 'Незнакомая база', items: [
+      { h: 'Список таблиц', sql: 'SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES ORDER BY TABLE_NAME;', note: 'Для другой базы — с её именем: Shop.INFORMATION_SCHEMA.TABLES.' },
+      { h: 'Столбцы таблицы', sql: "SELECT COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH, IS_NULLABLE\nFROM INFORMATION_SCHEMA.COLUMNS\nWHERE TABLE_NAME = 'Loans'\nORDER BY ORDINAL_POSITION;" },
+      { h: 'Найти столбец по имени', sql: "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE\nFROM INFORMATION_SCHEMA.COLUMNS\nWHERE COLUMN_NAME LIKE '%Date%'\nORDER BY TABLE_NAME;" },
+      { h: 'То же через sys', sql: "SELECT t.name AS TableName, c.name AS ColumnName\nFROM sys.tables t\nJOIN sys.columns c ON c.object_id = t.object_id\nWHERE c.name LIKE '%Rate%';" }
     ]
   },
   {

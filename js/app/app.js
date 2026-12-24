@@ -16,15 +16,32 @@
   A.pack = function (id) { return P.get(id || 'bank'); };
   A.dbFor = function (id) { var p = P.get(id || 'bank') || P.get('bank'); return PF.getDb(p); };
   A.getDb = function () { return A.dbFor('bank'); };
+  // Параметры запуска: все учебные базы и «сегодня» этой базы
   A.execOpts = function (id) { var p = P.get(id || 'bank'); return { dbs: P.dbs(), now: p && p.today != null ? p.today : undefined }; };
   A.activePacks = function () { return P.active(A.user); };
   function byNum(a, b) { return a.num - b.num; }
   A.packModules = function (p) { return p.modules.slice().sort(byNum); };
-  A.modules = function () { var out = []; A.activePacks().forEach(function (p) { out = out.concat(A.packModules(p)); }); return out; };
+  /* Направление обучения (content/tracks.js): какие модули основного курса показывать и считать.
+     Поля user.track может не быть — тогда это analyst, и курс выглядит так же, как до появления направлений. */
+  A.track = function (u) { u = u || A.user; return C.trackById(u && u.track && u.track.id); };
+  A.trackChosen = function (u) { u = u || A.user; return !!(u && u.track && u.track.id); };
+  var known = null;   // модули, которые есть хотя бы в одном направлении; чужой модуль (его добавил преподаватель) виден всем
+  function inTrack(m, t) { if (!known) { known = {}; C.tracks.forEach(function (x) { x.modules.forEach(function (id) { known[id] = 1; }); }); } return !known[m.id] || t.modules.indexOf(m.id) >= 0; }
+  A.trackModules = function (u) { var t = A.track(u), p = A.pack('bank'); return p ? A.packModules(p).filter(function (m) { return inTrack(m, t); }) : []; };
+  // Модули базы, которые изучает ученик: у основного курса — по направлению, у остальных баз — все
+  A.myModules = function (p) { return p.id === 'bank' ? A.trackModules() : A.packModules(p); };
+  // Задачи тренажёра базы: у основного курса — общие и задачи модулей направления (поле m)
+  A.myTrainer = function (p, u) { if (p.id !== 'bank') return p.trainer; var t = A.track(u); return p.trainer.filter(function (x) { return !x.m || inTrack({ id: x.m }, t); }); };
+  A.modules = function () { var out = []; A.activePacks().forEach(function (p) { out = out.concat(A.myModules(p)); }); return out; };
   A.allModules = function () { var out = []; P.all().forEach(function (p) { out = out.concat(A.packModules(p)); }); return out; };
   A.module = function (id) { return A.allModules().filter(function (m) { return m.id === id; })[0]; };
   A.allLessons = function (mods) { var out = []; (mods || A.modules()).forEach(function (m) { m.lessons.forEach(function (l, i) { out.push({ m: m, l: l, i: i }); }); }); return out; };
-  A.trainerTasks = function () { var out = []; A.activePacks().forEach(function (p) { out = out.concat(p.trainer); }); return out; };
+  A.trainerTasks = function () { var out = []; A.activePacks().forEach(function (p) { out = out.concat(A.myTrainer(p)); }); return out; };
+  // Первый непройденный урок: сначала — от модуля, с которого посоветовал начать опрос
+  A.nextLesson = function () {
+    var open = A.allLessons().filter(function (x) { return !A.lessonState(x.l).complete; }), st = A.user.track && A.user.track.start, from = st && A.module(st);
+    return (from && open.filter(function (x) { return x.m.pack === 'bank' && x.m.num >= from.num; })[0]) || open[0];
+  };
   A.allSets = function () { var out = []; P.all().forEach(function (p) { out = out.concat(p.sets); }); return out; };
   A.modHref = function (m) { return '#/m/' + encodeURIComponent(m.id); };
   A.lessonHref = function (m, i, step) { return '#/l/' + encodeURIComponent(m.id) + '/' + (i + 1) + (step !== undefined ? '/' + step : ''); };
@@ -46,8 +63,8 @@
       created: now, updated: now, lastSeen: now,
       xp: 0, streak: { days: 0, last: null, best: 0 },
       lessons: {}, items: {}, ach: {}, modulesDone: {},
-      stats: { runs: 0, errors: 0, checks: 0, solved: 0, firstTry: 0, firstTryStreak: 0, sandboxRuns: 0, hints: 0, solutionsShown: 0 },
-      sandbox: '-- Песочница: пишите любые SELECT-запросы к учебной базе\nSELECT TOP (10) *\nFROM Clients;',
+      stats: { runs: 0, errors: 0, checks: 0, solved: 0, firstTry: 0, firstTryStreak: 0, sandboxRuns: 0, hints: 0, solutionsShown: 0, writes: 0, ownTables: 0 },
+      sandbox: '-- Песочница: пишите любые запросы, база здесь — ваша личная копия\nSELECT TOP (10) *\nFROM Clients;',
       // новая учётная запись наследует оформление, выбранное на странице входа
       settings: { theme: document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light', palette: A.palette() }, last: null, log: []
     };
@@ -188,15 +205,16 @@
   };
   A.isUnlocked = function (m) {
     if (!C.config.lockModules) return true;
-    var mods = A.packModules(A.pack(m.pack)), idx = mods.indexOf(m);
-    if (idx <= 0) return true;
+    var mods = A.myModules(A.pack(m.pack)), idx = mods.indexOf(m);
+    if (idx <= 0) return true;   // первый модуль и модули вне направления открыты всегда
     var prev = mods[idx - 1];
     return A.moduleState(prev).lessonsDone === prev.lessons.length;
   };
 
   /* ---------------- Достижения ---------------- */
   A.achStats = function () {
-    var u = A.user, mods = A.packModules(A.pack('bank'));
+    // Считаются модули направления; у аналитика дополнительные модули на достижения не влияют
+    var u = A.user, tr = A.track(), mods = A.trackModules().filter(function (m) { return !m.extra || tr.id !== 'analyst'; }), all = A.packModules(A.pack('bank'));
     var trTasks = A.trainerTasks();
     var trainerSolved = trTasks.filter(function (t) { return A.isDone(t.id); });
     var hwAll = 0, hwDone = 0;
@@ -205,10 +223,13 @@
     return {
       runs: u.stats.runs, solved: u.stats.solved, firstTryStreak: u.stats.firstTryStreak, streak: u.streak.days,
       modulesDone: mods.filter(function (m) { return u.modulesDone[m.id]; }).length, modulesAll: mods.length,
-      modDone: function (n) { var m = mods.filter(function (x) { return x.num === n; })[0]; return m && !!u.modulesDone[m.id]; },
+      modDone: function (n) { var m = all.filter(function (x) { return x.num === n; })[0]; return m && !!u.modulesDone[m.id]; },
+      trackDone: function (id) { return C.trackById(id).modules.every(function (m) { return !!u.modulesDone[m]; }); },
+      writes: u.stats.writes || 0, ownTables: u.stats.ownTables || 0,
       trainer: trainerSolved.length, trainerAll: trTasks.length,
       trainerLevel: function (lv) { return trainerSolved.filter(function (t) { return t.level === lv; }).length; },
       hwAll: hwAll, hwDone: hwDone, xp: u.xp, sandboxRuns: u.stats.sandboxRuns, persist: persist,
+      study: G.Study ? G.Study.stats() : { repeat: 0, exam: 0, passed: false, kinds: {} },
       games: G.Games ? G.Games.stats() : { total: 0, blitz: 0, played: 0, perfect: 0, cross: 0, tests: 0, all: 0 }
     };
   };
@@ -226,19 +247,31 @@
     });
   };
 
-  /* ---------------- Запуск SQL (общая точка) ---------------- */
+  /* ---------------- Запуск SQL (общая точка) ----------------
+     opts: pack — база; db и xo — своя база и параметры запуска (копия, песочница); sandbox — считать запуском песочницы */
   A.runSQL = function (sql, opts) {
     opts = opts || {};
-    var xo = A.execOpts(opts.pack);
+    var xo = {}, src = opts.xo || A.execOpts(opts.pack), k;
+    for (k in src) xo[k] = src[k];
     xo.trace = opts.trace !== false;
     var res = T.execute(sql, opts.db || A.dbFor(opts.pack), xo);
     if (A.user) {
       A.user.stats.runs++;
       if (res.error) A.user.stats.errors++;
+      if (res.changed) A.user.stats.writes = (A.user.stats.writes || 0) + 1;
       if (opts.sandbox) A.user.stats.sandboxRuns++;
       A.checkAchievements();
       A.save();
     }
+    return res;
+  };
+  // Запуск на свежей копии базы — для задач и примеров, которые меняют данные: setup, потом сам запрос.
+  // К ответу движка добавляется res.diff — что изменилось (js/app/dbdiff.js)
+  A.runCopy = function (sql, opts) {
+    var c = G.Checker.copy(A.dbFor(opts.pack), A.execOpts(opts.pack), opts.setup);
+    if (c.error) return { results: [], messages: ['Подготовка примера не выполнилась.'], log: [{ msg: 'Подготовка примера не выполнилась.' }, { error: c.error }], error: c.error, errors: [c.error], trace: null, timeMs: 0, changed: false };
+    var before = T.cloneDb(c.db), res = A.runSQL(sql, { pack: opts.pack, db: c.db, xo: c.opts, trace: opts.trace });
+    res.diff = T.dbDiff(before, c.db);
     return res;
   };
 
@@ -251,9 +284,10 @@
     { href: '#/games', title: 'Игры', icon: 'gamepad', re: /^#\/(games|play)\b/ },
     { href: '#/anim', title: 'Анимации', icon: 'film', re: /^#\/anim\b/ },
     { href: '#/sandbox', title: 'Песочница', icon: 'terminal', re: /^#\/sandbox\b/ },
+    { href: '#/exam', title: 'Экзамен', icon: 'award', re: /^#\/exam\b/ },
     { href: '#/schema', title: 'Схема', icon: 'schema', re: /^#\/schema\b/ },
     { href: '#/packs', title: 'Базы', icon: 'database', re: /^#\/packs\b/ },
-    { href: '#/cheat', title: 'Справочник', icon: 'book', re: /^#\/cheat\b/ }
+    { href: '#/docs', title: 'Справочник', icon: 'book', re: /^#\/(docs|cheat)\b/ }
   ];
   var NAV2 = [
     { href: '#/ach', title: 'Достижения', icon: 'trophy', re: /^#\/ach\b/ },
@@ -261,6 +295,8 @@
     { href: '#/profile', title: 'Профиль', icon: 'user', re: /^#\/profile\b/ },
     { href: '#/help', title: 'Помощь', icon: 'help', re: /^#\/help\b/ }
   ];
+  // страницы без своего пункта меню: название для верхней панели
+  var MORE = [{ href: '#/repeat', title: 'Повторение', icon: 'refresh', re: /^#\/repeat\b/ }, { href: '#/survey', title: 'Программа', icon: 'cap', re: /^#\/survey\b/ }];
   var TABS = [
     { href: '#/home', title: 'Курс', icon: 'course', re: NAV[0].re },
     { href: '#/trainer', title: 'Тренажёр', icon: 'target', re: NAV[1].re },
@@ -273,7 +309,7 @@
   A.initials = initials;
   A.section = function (route) {
     route = route || location.hash || '#/home';
-    var all = NAV.concat(NAV2);
+    var all = NAV.concat(NAV2, MORE);
     for (var i = 0; i < all.length; i++) if (all[i].re.test(route)) return all[i];
     return null;
   };
@@ -309,13 +345,13 @@
     // --- левая панель (на телефоне — выдвижное меню)
     if (side) {
       side.appendChild(h('div.side-head',
-        h('a.brand', { href: '#/home', title: 'SELECT с нуля' }, h('span.logo', I('database', 20)), h('span.brand-txt', h('b', 'SELECT с нуля'), h('small', 'курс SQL для аналитиков'))),
+        h('a.brand', { href: '#/home', title: 'SELECT с нуля' }, h('span.logo', I('database', 20)), h('span.brand-txt', h('b', 'SELECT с нуля'), h('small', 'курс MS SQL Server'))),
         h('button.icon-btn.side-close', { title: 'Закрыть меню', 'aria-label': 'Закрыть меню', onclick: A.closeDrawer }, I('x'))));
       side.appendChild(h('div.side-scroll',
         h('div.side-cap', 'Учёба'),
-        h('nav.side-nav', { 'data-guide': 'nav-study' }, NAV.slice(0, 5).map(function (x) { return navItem(x, route); })),
+        h('nav.side-nav', { 'data-guide': 'nav-study' }, NAV.slice(0, 6).map(function (x) { return navItem(x, route); })),
         h('div.side-cap', 'Данные'),
-        h('nav.side-nav', { 'data-guide': 'nav-data' }, NAV.slice(5).map(function (x) { return navItem(x, route); })),
+        h('nav.side-nav', { 'data-guide': 'nav-data' }, NAV.slice(6).map(function (x) { return navItem(x, route); })),
         h('div.side-cap', 'Вы'),
         h('nav.side-nav', { 'data-guide': 'nav-me' }, NAV2.map(function (x) { return navItem(x, route); }))));
       side.appendChild(h('div.side-foot',
@@ -336,6 +372,7 @@
     top.appendChild(h('div.tb-right',
       h('span.pill.streak', { title: 'Дней подряд с занятиями', 'data-guide': 'streak' }, I('flame', 16), String(u.streak.days)),
       h('span.pill.xp', { 'data-guide': 'xp', title: r.name + ': ' + u.xp + ' XP' + (r.next ? ' (до следующего ранга — ' + (r.next - u.xp) + ')' : '') }, I('star', 16), String(u.xp)),
+      h('button.icon-btn.tb-search', { title: 'Поиск по курсу (Ctrl+K)', 'aria-label': 'Поиск по курсу', 'data-guide': 'search', onclick: function () { G.Study.search(); } }, I('search')),
       h('button.icon-btn.tb-wide', { 'data-guide': 'wide', title: wide ? 'Вернуть обычную ширину (по центру)' : 'Растянуть на всю ширину экрана', 'aria-label': 'Ширина интерфейса', 'aria-pressed': wide ? 'true' : 'false', onclick: A.toggleWide }, I(wide ? 'narrow' : 'widen')),
       h('button.icon-btn.tb-pal', { title: 'Оформление: тема и палитра', 'aria-label': 'Оформление', 'data-guide': 'appearance', onclick: A.showAppearance }, I('palette')),
       h('button.icon-btn.tb-help' + (G.Guide && G.Guide.isNew() ? '.has-new' : ''), { title: 'Помощь: экскурсия и подсказки по этой странице', 'aria-label': 'Помощь', 'data-guide': 'help', onclick: function () { if (G.Guide) G.Guide.menu(); } }, I('help')),
@@ -543,7 +580,7 @@
     view.appendChild(box);
     view.appendChild(h('button.icon-btn.start-pal', { title: 'Оформление: тема и палитра', 'aria-label': 'Оформление', onclick: A.showAppearance }, I('palette')));
     view.appendChild(h('button.icon-btn.start-help', { title: 'О курсе: что это и как устроена учёба', 'aria-label': 'О курсе', onclick: function () { if (G.Guide) G.Guide.about(); } }, I('help')));
-    box.appendChild(h('div.start-logo', h('span.logo', I('database', 30)), h('div', h('h1', C.title), h('p', 'Курс T-SQL для аналитиков: только SELECT, от первого запроса до оконных функций'))));
+    box.appendChild(h('div.start-logo', h('span.logo', I('database', 30)), h('div', h('h1', C.title), h('p', 'Microsoft SQL Server для аналитика, разработчика и администратора: от первого запроса до управления сервером'))));
     var area = h('div.start-area'); box.appendChild(area);
     S.init().then(function (state) { drawStart(area, state); }).catch(function (e) { area.appendChild(h('div.err-box', 'Ошибка хранилища: ' + e.message)); });
   });
@@ -840,7 +877,7 @@
     A.checkAchievements();
     A.save();
     try { localStorage.setItem('sqlkurs.lastUser', u.id); } catch (e) { }
-    if (isNew) { A.log('Учётная запись создана'); A.go('#/home'); U.toast('Добро пожаловать, ' + U.esc(u.name) + '! Начните с модуля 1.', 'ok', 5000); }
+    if (isNew) { A.log('Учётная запись создана'); if (G.Version) G.Version.markSeen(); A.go('#/survey'); }   // новому ученику «Курс обновлён» показывать незачем
     else A.go(u.last && u.last !== '#/start' ? u.last : '#/home');
     if (P.failed.length) setTimeout(function () { U.toast('Не все учебные базы загрузились (' + P.failed.length + '). Подробности — в разделе «Базы».', 'warn', 6000); }, 800);
   }
@@ -879,11 +916,12 @@
     var hwAll = 0, hwDone = 0;
     A.modules().forEach(function (m) { (m.homework || []).forEach(function (t) { hwAll++; if (A.isDone(t.id)) hwDone++; }); });
     // продолжить: первый незавершённый урок
-    var cont = lessons.filter(function (x) { return !A.lessonState(x.l).complete; })[0];
+    var cont = A.nextLesson(), chosen = A.trackChosen(u);
     var hero = h('div.hero',
       h('div.hero-l',
+        chosen ? h('a.hero-track', { href: '#/survey/pick', title: 'Направление обучения: нажмите, чтобы сменить', 'data-guide': 'hero-track' }, I(A.track().icon, 15), A.track().title) : null,
         h('h1', 'Привет, ' + u.name.split(' ').slice(-1)[0] + '!'),
-        h('p', doneL ? 'Продолжайте с того места, где остановились.' : 'Начните с первого урока — это займёт 10–15 минут.'),
+        h('p', doneL ? 'Продолжайте с того места, где остановились.' : cont && cont.m.pack === 'bank' && cont.m.num > 1 ? 'Начните с модуля ' + cont.m.num + ': то, что раньше, вы уже знаете. Урок займёт 10–15 минут.' : 'Начните с первого урока — это займёт 10–15 минут.'),
         cont ? h('a.btn.primary.lg', { href: A.lessonHref(cont.m, cont.i), 'data-guide': 'continue' }, (doneL ? 'Продолжить: ' : 'Начать: ') + (active.length > 1 ? A.pack(cont.m.pack).title + ', ' : '') + 'модуль ' + cont.m.num + ', урок ' + (cont.i + 1)) : h('a.btn.primary.lg', { href: '#/trainer' }, lessons.length ? 'Уроки пройдены! Перейти в тренажёр' : 'Перейти в тренажёр')),
       h('div.hero-stats', { 'data-guide': 'stats' },
         stat(r.name, 'ранг', r.next ? 'до «' + r.nextName + '»: ' + (r.next - u.xp) + ' XP' : 'максимальный'),
@@ -899,28 +937,28 @@
     }
     page.appendChild(hero);
     if (G.Version) { var vc = G.Version.homeCard(); if (vc) page.appendChild(vc); }   // один раз после обновления
+    if (G.Tracks) { var tc = G.Tracks.homeCard(); if (tc) page.appendChild(tc); }   // один раз: предложение выбрать направление тем, кто начал раньше
     if (G.PWA) { var pc = G.PWA.homeCard(); if (pc) page.appendChild(pc); }   // один раз: предложение установить курс как приложение
-    if (G.Games) { var gc = G.Games.homeCard(); if (gc) page.appendChild(gc); }
+    if (G.Games) { var gc = G.Games.homeCard(); if (gc) { page.appendChild(gc); if (G.Study) G.Study.homeTiles(gc); } }
     if (G.Guide) G.Guide.offer(page);   // при первом входе — предложение короткой экскурсии
     active.forEach(function (p) {
-      var cnt = PF.counts(p);
+      var cnt = PF.counts(p), mods = A.myModules(p), nTr = A.myTrainer(p).length;
       page.appendChild(h('div.pack-h', { 'data-guide': 'pack-head' },
         I.pack(p, 'lg'),
-        h('div.pack-ht', h('h2', p.title), h('div.muted.small', 'база ' + p.dbName + ' · ' + cnt.tables + ' ' + U.plural(cnt.tables, 'таблица', 'таблицы', 'таблиц') + (cnt.trainer ? ' · тренажёр: ' + cnt.trainer : ''))),
-        h('div.pack-links', h('a.btn.small', { href: '#/schema/' + p.id, title: 'Схема базы' }, I('schema', 16), 'Схема'), h('a.btn.small', { href: '#/sandbox/' + p.id, title: 'Песочница' }, I('terminal', 16), 'Песочница'), cnt.trainer ? h('a.btn.small', { href: '#/trainer/0/' + p.id, title: 'Тренажёр' }, I('target', 16), 'Тренажёр') : null)));
-      var mods = A.packModules(p);
+        h('div.pack-ht', h('h2', p.title), h('div.muted.small', 'база ' + p.dbName + ' · ' + cnt.tables + ' ' + U.plural(cnt.tables, 'таблица', 'таблицы', 'таблиц') + (nTr ? ' · тренажёр: ' + nTr : ''))),
+        h('div.pack-links', h('a.btn.small', { href: '#/schema/' + p.id, title: 'Схема базы' }, I('schema', 16), 'Схема'), h('a.btn.small', { href: '#/sandbox/' + p.id, title: 'Песочница' }, I('terminal', 16), 'Песочница'), nTr ? h('a.btn.small', { href: '#/trainer/0/' + p.id, title: 'Тренажёр' }, I('target', 16), 'Тренажёр') : null)));
       if (mods.length) {
-        var grid = h('div.mod-grid', { 'data-guide': 'modules' });
-        mods.forEach(function (m) {
-          var ms = A.moduleState(m), unlocked = A.isUnlocked(m);
-          grid.appendChild(h(unlocked ? 'a.mod-card' : 'div.mod-card.locked', unlocked ? { href: A.modHref(m) } : { title: 'Откроется после уроков предыдущего модуля' },
-            h('div.mod-top', h('span.mod-num', String(m.num)), ms.complete ? h('span.badge.ok', 'пройден') : (ms.pct ? h('span.badge', ms.pct + '%') : null)),
-            h('div.mod-title', m.title),
-            h('div.mod-desc', m.short || ''),
-            h('div.mod-meta', ms.lessonsDone + '/' + ms.lessons + ' уроков' + (ms.hw ? ' · ДЗ ' + ms.hwDone + '/' + ms.hw : '')),
-            h('div.pbar', h('div', { style: { width: ms.pct + '%' } }))));
-        });
-        page.appendChild(grid);
+        // направление выбрано — модули сгруппированы по частям курса; иначе один список, как раньше
+        if (p.id === 'bank' && chosen) partGrids(mods, page, true);
+        else page.appendChild(modGrid(mods, true));
+        if (p.id === 'bank') {
+          var other = A.packModules(p).filter(function (m) { return mods.indexOf(m) < 0; });
+          if (other.length) {
+            var box = h('details.other-mods', { 'data-guide': 'other-mods' }, h('summary', h('span.om-t', h('b', 'Другие модули курса'), h('small', other.length + ' ' + U.plural(other.length, 'модуль', 'модуля', 'модулей') + ' из других направлений: тоже открыты, прогресс считается')), I('chevron-down', 18)));
+            box.addEventListener('toggle', function () { if (!box.open || box.dataset.f) return; box.dataset.f = 1; partGrids(other, box); });
+            page.appendChild(box);
+          }
+        }
       }
       if (p.sets.length) {
         if (mods.length) page.appendChild(h('h3.sub', 'Практикум'));
@@ -936,7 +974,7 @@
         });
         page.appendChild(sg);
       }
-      if (!mods.length && !p.sets.length) page.appendChild(h('p.muted', cnt.trainer ? 'Задачи этой базы — в тренажёре. Свободные запросы — в песочнице.' : 'В этой базе пока нет заданий — изучайте её в песочнице.'));
+      if (!mods.length && !p.sets.length) page.appendChild(h('p.muted', nTr ? 'Задачи этой базы — в тренажёре. Свободные запросы — в песочнице.' : 'В этой базе пока нет заданий — изучайте её в песочнице.'));
     });
     var others = P.all().filter(function (p) { return active.indexOf(p) < 0; });
     if (others.length) page.appendChild(h('div.card.pad.more-packs', h('b', 'Доступны и другие учебные базы: '), others.map(function (p) { return p.title; }).join(', '), ' ', h('a.btn.small', { href: '#/packs' }, 'Выбрать базы →')));
@@ -950,6 +988,28 @@
     if (!(u.log || []).length) logBox.appendChild(h('p.muted', 'Здесь появится история ваших успехов.'));
     page.appendChild(h('div.two-col', achBox, logBox));
     function stat(v, l, sub) { return h('div.hs', h('div.hs-v', v), h('div.hs-l', l), sub ? h('div.hs-s', sub) : null); }
+    function modGrid(mods, first) {
+      var grid = h('div.mod-grid', first ? { 'data-guide': 'modules' } : {});
+      mods.forEach(function (m) {
+        var ms = A.moduleState(m), unlocked = A.isUnlocked(m);
+        grid.appendChild(h(unlocked ? 'a.mod-card' : 'div.mod-card.locked', unlocked ? { href: A.modHref(m) } : { title: 'Откроется после уроков предыдущего модуля' },
+          h('div.mod-top', h('span.mod-num', String(m.num)), ms.complete ? h('span.badge.ok', 'пройден') : (ms.pct ? h('span.badge', ms.pct + '%') : null)),
+          h('div.mod-title', m.title),
+          h('div.mod-desc', m.short || ''),
+          h('div.mod-meta', ms.lessonsDone + '/' + ms.lessons + ' уроков' + (ms.hw ? ' · ДЗ ' + ms.hwDone + '/' + ms.hw : '')),
+          h('div.pbar', h('div', { style: { width: ms.pct + '%' } }))));
+      });
+      return grid;
+    }
+    // Модули по частям курса: Основа, Дополнительно, Разработка, Администрирование
+    function partGrids(mods, box, first) {
+      C.parts.forEach(function (part) {
+        var list = mods.filter(function (m) { return C.partOf(m) === part.id; }); if (!list.length) return;
+        var done = list.filter(function (m) { return A.moduleState(m).complete; }).length;
+        box.appendChild(h('div.part-h', h('h3', part.title), h('span.muted.small', part.short), h('span.part-n', done + ' из ' + list.length)));
+        box.appendChild(modGrid(list, first)); first = false;
+      });
+    }
   });
 
   /* ================= Достижения ================= */
@@ -978,6 +1038,7 @@
         h('tr', h('td', 'Запусков запросов'), h('td', String(u.stats.runs) + ' (с ошибкой: ' + u.stats.errors + ')')),
         h('tr', h('td', 'Решено заданий'), h('td', String(u.stats.solved) + ' (с первой попытки: ' + u.stats.firstTry + ')')),
         h('tr', h('td', 'Лучшая серия дней'), h('td', String(u.streak.best || 0))))));
+    if (G.Tracks) page.appendChild(G.Tracks.profileCard());
     var wideCb = h('input', { type: 'checkbox' }); wideCb.checked = A.pref('wide') === '1';
     wideCb.addEventListener('change', function () { A.setPref('wide', wideCb.checked ? '1' : '0'); window.dispatchEvent(new Event('resize')); });
     var bgCb = h('input', { type: 'checkbox' }); bgCb.checked = !!(G.Backdrop && G.Backdrop.active);
@@ -1047,70 +1108,10 @@
         onclick: async function () {
           if (!(await U.confirm('Сбросить прогресс', 'Весь прогресс, XP и достижения будут удалены. Вернуть их можно будет в профиле, в разделе «Копии в браузере». Продолжить?', 'Сбросить'))) return;
           await S.snapshotNow(u);
-          var fresh = newUser(u.name, u.id, u.dept, u.pinHash); fresh.created = u.created; fresh.rev = u.rev; fresh.settings = u.settings;
+          var fresh = newUser(u.name, u.id, u.dept, u.pinHash); fresh.created = u.created; fresh.rev = u.rev; fresh.settings = u.settings; if (u.track) fresh.track = u.track;
           A.user = fresh; A.touchStreak(); A.save(); U.toast('Прогресс сброшен', 'ok'); A.go('#/home');
         }
       }, 'Сбросить прогресс')));
-  });
-
-  /* ================= Сводка по группе (для преподавателя) ================= */
-  A.route(/^#\/team$/, function (view) {
-    var page = h('div.page', h('h1', 'Сводка по группе'), h('div.intro-row', h('p.muted', 'Прогресс учеников: из папки прогресса или из загруженных файлов.'), U.info('Как собрать сводку', function () { return h('p', 'Учётные записи из папки прогресса курса. Если папка курса лежит на общем сетевом диске, здесь видно продвижение всей группы. Если запись в папку запрещена, ученики выгружают прогресс в профиле («Скачать прогресс»), а вы загружаете эти файлы кнопкой ниже. «Уроки» и «ДЗ» — по основному курсу (Учебный банк), «Задачи по базам» — решено задач практикума и тренажёра в каждой базе.'); })));
-    view.appendChild(page);
-    var holder = h('div'); page.appendChild(holder);
-    var extra = {};
-    var filesInp = h('input', { type: 'file', multiple: true, accept: '.json,application/json', style: { display: 'none' } });
-    var dirInp = h('input', { type: 'file', webkitdirectory: true, multiple: true, style: { display: 'none' } });
-    async function addFiles(list) {
-      var n = 0;
-      for (var i = 0; i < list.length; i++) {
-        if (!/\.json$/i.test(list[i].name)) continue;
-        try { var d = JSON.parse(await list[i].text()); if (d && d.id && d.items) { extra[d.id] = d; n++; } } catch (e) { }
-      }
-      U.toast('Загружено файлов прогресса: ' + n, n ? 'ok' : 'warn');
-      draw();
-    }
-    filesInp.addEventListener('change', function () { addFiles(filesInp.files); filesInp.value = ''; });
-    dirInp.addEventListener('change', function () { addFiles(dirInp.files); dirInp.value = ''; });
-    page.appendChild(h('div.row-btns', h('button.btn', { onclick: function () { filesInp.click(); } }, 'Загрузить файлы прогресса (.json)'), h('button.btn', { onclick: function () { dirInp.click(); } }, 'Выбрать папку с файлами'), filesInp, dirInp));
-    async function gather() {
-      var all = {}, add = function (u) { if (!u || !u.id) return; var cur = all[u.id]; if (!cur || String(u.updated || '') > String(cur.updated || '')) all[u.id] = u; };
-      (await S.listUsers()).forEach(add);
-      if (S.mode !== 'fs' && S.dir) (await S.folderUsers()).forEach(add);
-      Object.keys(extra).forEach(function (k) { add(extra[k]); });
-      return Object.keys(all).map(function (k) { return all[k]; }).sort(function (a, b) { return String(a.name).localeCompare(String(b.name)); });
-    }
-    async function draw() {
-      var users = await gather();
-      U.clear(holder);
-      var bank = A.pack('bank'), bankMods = A.packModules(bank);
-      var lessonsAll = A.allLessons(bankMods);
-      var packs = P.all();
-      var packTasks = packs.map(function (p) {
-        var ids = p.trainer.map(function (t) { return t.id; });
-        p.sets.forEach(function (s) { s.tasks.forEach(function (t) { ids.push(t.id); }); });
-        return ids;
-      });
-      var rows = users.map(function (u) {
-        var items = u.items || {};
-        var done = function (id) { return items[id] && items[id].ok; };
-        var lessonsDone = lessonsAll.filter(function (x) { return u.lessons && u.lessons[x.l.id] && u.lessons[x.l.id].done; }).length;
-        var hw = 0, hwAll = 0; bankMods.forEach(function (m) { (m.homework || []).forEach(function (t) { hwAll++; if (done(t.id)) hw++; }); });
-        var perPack = packs.map(function (p, i) { return p.dbName + ' ' + packTasks[i].filter(done).length + '/' + packTasks[i].length; }).join(', ');
-        var actIds = P.activeIds(u);
-        return [u.name, u.dept || '', String(u.xp || 0), A.rank(u.xp || 0).name, String((u.stats && u.stats.solved) || 0), lessonsDone + '/' + lessonsAll.length, hw + '/' + hwAll, perPack, packs.filter(function (p) { return actIds.indexOf(p.id) >= 0; }).map(function (p) { return p.title; }).join(', '), U.fmtDate(u.updated || u.lastSeen)];
-      });
-      var cols = ['Сотрудник', 'Отдел', 'XP', 'Ранг', 'Решено задач', 'Уроки', 'ДЗ', 'Задачи по базам', 'Изучает базы', 'Обновлено'];
-      if (!rows.length) { holder.appendChild(h('p.muted', 'Пока нет данных. Загрузите файлы прогресса учеников.')); return; }
-      holder.appendChild(G.Grid.table(cols, rows, null, { max: 1000 }));
-      holder.appendChild(h('div.row-btns', h('button.btn', {
-        onclick: function () {
-          var csv = '\uFEFF' + [cols].concat(rows).map(function (r) { return r.map(function (v) { return '"' + String(v).replace(/"/g, '""') + '"'; }).join(';'); }).join('\r\n');
-          U.download('svodka_po_gruppe.csv', csv, 'text/csv;charset=utf-8');
-        }
-      }, 'Скачать CSV для Excel')));
-    }
-    draw();
   });
 
   /* ================= Старт приложения ================= */

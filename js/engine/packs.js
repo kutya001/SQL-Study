@@ -153,6 +153,7 @@
       }
       case 'date': return parseDate(s, false);
       case 'datetime': return parseDate(s, true);
+      case 'time': return T.convert(s, TY.str(-1), type, {});
     }
     return s;
   };
@@ -406,7 +407,7 @@
         rows.forEach(function (r) { var k = r[pi]; if (k === null) dup++; else if (seen[k]) dup++; else seen[k] = 1; });
         if (dup) pack.E(where, 'первичный ключ ' + t.pk + ': повторяющиеся или пустые значения (' + dup + ')');
       } else if (t.pk) pack.E(where, 'первичный ключ ' + t.pk + ' — нет такого столбца');
-      db.tables[t.name.toLowerCase()] = { name: t.name, columns: t.cols.map(function (c, i) { return { name: c[0], type: t.types[i] }; }), rows: rows };
+      db.tables[t.name.toLowerCase()] = { name: t.name, columns: t.cols.map(function (c, i) { return { name: c[0], type: t.types[i], decl: c[1] }; }), rows: rows };
       t.rowCount = rows.length;
       pack.rowCount += rows.length;
     });
@@ -460,6 +461,7 @@
     if (!pack.db) {
       pack.db = pack.buildDb ? pack.buildDb() : PF.buildDb(pack);
       pack.db.name = pack.dbName;
+      if (T.attachKeys) T.attachKeys(pack.db, pack.pks, pack.relations);   // ключи и связи базы — настоящие ограничения
     }
     return pack.db;
   };

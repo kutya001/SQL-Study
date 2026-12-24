@@ -1,17 +1,26 @@
-// Общий загрузчик для инструментов: движок T-SQL, курс и учебные базы — так же, как в браузере.
+// Общий загрузчик для инструментов: движок T-SQL, курс, справочник и учебные базы — так же, как в браузере.
 // Запуск из любой папки: пути считаются от корня репозитория.
 globalThis.window = globalThis;
 const fs = require('fs'), path = require('path');
 const ROOT = path.resolve(__dirname, '..');
-const r = f => require(path.join(ROOT, f));
-['js/engine/tsql-core.js', 'js/engine/tsql-parser.js', 'js/engine/tsql-funcs.js', 'js/engine/tsql-exec.js',
- 'js/engine/bankdb.js', 'js/engine/packs.js', 'content/course.js'].forEach(r);
-const C = globalThis.COURSE;
-C.moduleFiles.forEach(f => r('content/modules/' + f));
-r('content/trainer.js');
+// Список файлов — общий с браузером (js/files.js): движок, модули, наполнение модулей, экзамены, справочник
+const load = list => [].concat(list).forEach(f => {
+  const p = path.join(ROOT, f.replace(/^\?/, ''));
+  if (f[0] === '?' && !fs.existsSync(p)) return;   // необязательного файла может не быть
+  if (!fs.existsSync(p)) { console.log('ОШИБКА: нет файла ' + f + ' (он указан в content/course.js, js/files.js или js/engine/files.js)'); process.on('exit', () => { process.exitCode = 1; }); return; }
+  require(p);
+});
+load(['content/course.js', 'js/engine/files.js', 'js/files.js']);
+const C = globalThis.COURSE, FILES = globalThis.COURSE_FILES;
+load(FILES.engine);
+// Автору: файлы модулей и справочника, которых ещё нет в moduleFiles и docFiles, проверяются тоже (в браузере их не будет, пока не впишете)
+const loose = [];
+const extra = (dir, list, ok) => fs.existsSync(path.join(ROOT, dir)) ? fs.readdirSync(path.join(ROOT, dir)).filter(f => ok.test(f) && !list.includes(f)).sort() : [];
+extra('content/modules', C.moduleFiles, /^m\d+-.*\.js$/).forEach(f => { loose.push('content/modules/' + f + ' → moduleFiles'); C.moduleFiles.push(f); });
+extra('content/docs', C.docFiles, /^[^_].*\.js$/).forEach(f => { loose.push('content/docs/' + f + ' → docFiles'); C.docFiles.push(f); });
+load(FILES.content(C));
 globalThis.Store = { readSchemas: async () => [], localPacks: async () => ({}) };
-r('js/app/checker.js');
-r('js/app/registry.js');
+load(['js/app/checker.js', 'js/app/registry.js']);
 const PF = globalThis.PackFormat, R = globalThis.Packs, T = globalThis.TSQL;
 
 // Все файлы папки базы: { 'schema.json': '...', 'data/Orders.csv': '...' }
@@ -58,4 +67,4 @@ function loadAll(opts = {}) {
   packs.forEach(p => { PF.getDb(p); dbs[p.dbName.toLowerCase()] = p.db; });
   return { packs, dbs, failed };
 }
-module.exports = { ROOT, C, PF, R, T, readTree, listSchemaDirs, loadPack, loadAll };
+module.exports = { loose, ROOT, C, PF, R, T, FILES, load, readTree, listSchemaDirs, loadPack, loadAll };

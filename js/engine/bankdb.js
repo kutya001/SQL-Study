@@ -167,7 +167,7 @@
     var tables = {};
     function put(name, rows) {
       var sc = SCHEMA.filter(function (s) { return s.name === name; })[0];
-      tables[name.toLowerCase()] = { name: name, columns: sc.cols.map(function (c) { return { name: c[0], type: typeFrom(c[1]) }; }), rows: rows };
+      tables[name.toLowerCase()] = { name: name, columns: sc.cols.map(function (c) { return { name: c[0], type: typeFrom(c[1]), decl: c[1] }; }), rows: rows };
     }
 
     /* ---- Филиалы ---- */
@@ -397,6 +397,6 @@
       [15, 'Бакиров Тимур', 'джалал-абад', '+996220505050', '880.5', '2026/02/09', null]
     ]);
 
-    return { tables: tables };
+    return { name: 'Bank', tables: tables };
   };
 })(typeof window !== 'undefined' ? window : globalThis);

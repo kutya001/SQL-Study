@@ -22,13 +22,35 @@
     return 'папка ' + p.path;
   }
 
+  // Задачи и примеры, которые меняют данные (write), проверяются здесь, на копиях базы: PF.validate выполняет запросы только на чтение
+  function validate(p) {
+    var light = {}, k, own = [], hard = function (x) { return x && (x.write || x.setup); };
+    for (k in p) light[k] = p[k];
+    function keep(list, where) { return (list || []).filter(function (x) { if (!hard(x)) return true; own.push([x, where]); return false; }); }
+    light.modules = p.modules.map(function (m) {
+      var w = 'модуль «' + m.title + '»', c = Object.assign({}, m);
+      c.lessons = m.lessons.map(function (l, i) { var x = Object.assign({}, l); x.steps = keep(l.steps, w + ', урок ' + (i + 1)); x.training = keep(l.training, w + ', урок ' + (i + 1) + ', тренировка'); return x; });
+      c.homework = keep(m.homework, w + ', ДЗ'); return c;
+    });
+    light.trainer = keep(p.trainer, 'тренажёр');
+    var r = PF.validate(light, { dbs: P.dbs() }), db = PF.getDb(p), xo = A.execOpts(p.id);
+    own.forEach(function (o) {
+      var x = o[0], c, e, w = o[1] + (x.id ? ' (' + x.id + ')' : ''), bad = function (msg) { r.errors.push({ where: w, msg: msg }); };
+      if (x.solution) {
+        r.counts.tasks++; c = G.Checker.check(x, x.solution, db, xo); if (!c.ok) bad('эталон не проходит собственную проверку: ' + c.msg);
+        (x.wrong || []).forEach(function (q, i) { if (G.Checker.check(x, q, db, xo).ok) bad('неверный вариант №' + (i + 1) + ' принимается проверкой'); });
+      } else { r.counts.examples++; c = G.Checker.copy(db, xo, x.setup); e = c.error || G.TSQL.execute(x.sql, c.db, c.opts).error; if (e && !x.expectError) bad('ошибка SQL ' + e.number + ': ' + e.message); }
+    });
+    return r;
+  }
+
   /* --- отчёт проверки --- */
   A.showPackReport = function (p) {
     var body = h('div.report', h('p.muted', 'Проверяю: выполняю все примеры и эталонные решения…'));
     U.modal('Проверка базы «' + p.title + '»', body, [{ text: 'Закрыть' }]);
     setTimeout(function () {
       var t0 = Date.now();
-      var r = PF.validate(p, { dbs: P.dbs() });
+      var r = validate(p);
       U.clear(body);
       var c = r.counts || {};
       body.appendChild(h('p', 'Проверено: примеров ' + (c.examples || 0) + ', заданий ' + (c.tasks || 0) + ', вопросов ' + (c.quizzes || 0) + ' за ' + ((Date.now() - t0) / 1000).toFixed(1) + ' с.'));
@@ -171,6 +193,7 @@
     var active = P.activeIds(u);
     P.all().forEach(function (p) {
       var cnt = PF.counts(p), on = active.indexOf(p.id) >= 0;
+      if (p.id === 'bank') { var my = A.myModules(p); cnt.modules = my.length; cnt.lessons = A.allLessons(my).length; cnt.trainer = A.myTrainer(p).length; }   // по направлению ученика
       var card = h('div.card.pad.pack-card' + (on ? '.on' : ''), { 'data-guide': 'pack-card' });
       var cb = h('input', { type: 'checkbox' }); cb.checked = on;
       cb.addEventListener('change', function () {

@@ -24,15 +24,18 @@
   function peek() { return (A.user && A.user.games) || {}; }
   function rec(id) { var g = state(); return g.m[id] || (g.m[id] = {}); }
   Games.stats = function () {
-    var m = peek().m || {}, ids = Object.keys(m), n = function (f) { return ids.filter(function (k) { return D.modules[k] && f(m[k]); }).length; };
-    return { total: peek().total || 0, blitz: peek().blitz || 0, played: n(function (r) { return r.stars > 0; }), perfect: n(function (r) { return r.stars >= 3; }), cross: n(function (r) { return r.cross; }), tests: n(function (r) { return r.test >= 80; }), all: Object.keys(D.modules).length };
+    var m = peek().m || {}, ids = Object.keys(m), n = function (f, l) { return (l || ids).filter(function (k) { return D.modules[k] && m[k] && f(m[k]); }).length; }, my = mods().map(function (x) { return x.id; });
+    return { total: peek().total || 0, blitz: peek().blitz || 0, played: n(function (r) { return r.stars > 0; }), perfect: n(function (r) { return r.stars >= 3; }), cross: n(function (r) { return r.cross; }), tests: n(function (r) { return r.test >= 80; }, my), all: my.length };
   };
-  function mods() { return A.packModules(A.pack('bank')).filter(function (m) { return D.modules[m.id]; }); }
-  function modOf(id) { return mods().filter(function (m) { return m.id === id; })[0]; }
+  // Модули направления ученика, у которых есть игры, и все такие модули курса (играть можно в любой)
+  function mods() { return A.trackModules().filter(function (m) { return D.modules[m.id]; }); }
+  function allMods() { return A.packModules(A.pack('bank')).filter(function (m) { return D.modules[m.id]; }); }
+  function modOf(id) { return allMods().filter(function (m) { return m.id === id; })[0]; }
   // Модули, которые ученик уже начал (для разминки и блица); первые два — всегда
   function studied() {
     var g = peek();
-    return mods().filter(function (m, i) { return i < 2 || m.lessons.some(function (l) { var s = A.user.lessons[l.id]; return s && s.visited; }) || (g.m && g.m[m.id] && g.m[m.id].stars); });
+    var first = mods().slice(0, 2);
+    return allMods().filter(function (m) { return first.indexOf(m) >= 0 || m.lessons.some(function (l) { var s = A.user.lessons[l.id]; return s && s.visited; }) || (g.m && g.m[m.id] && g.m[m.id].stars); });
   }
   function current() { var l = mods(), i = l.filter(function (m) { return !((peek().m || {})[m.id] || {}).stars; })[0]; return i || l[l.length - 1]; }
   // XP: полностью — за первое прохождение, за повторы — немного и не больше REPEAT_CAP в день
@@ -191,7 +194,14 @@
     }
     function move(c, z, ref) { c.style.transform = ''; flip(root, function () { z.insertBefore(c, ref || null); }); sound('tap'); api.change(); }
     function values() { return U.qsa('.g-chip', line).map(function (c) { return c._v; }); }
-    function rows(sql) { var r = G.TSQL.execute(sql, A.dbFor('bank'), A.execOpts('bank')); return r.error ? null : JSON.stringify(r.results[r.results.length - 1].rows); }
+    function rows(sql) {
+      var T = G.TSQL, r, c, was;
+      if (G.Live && !G.Live.ok(sql)) {   // команда меняет данные: сравниваем, что стало с копией базы
+        c = G.Checker.copy(A.dbFor('bank'), A.execOpts('bank')); was = T.cloneDb(c.db);
+        r = T.execute(sql, c.db, c.opts); return r.error ? null : JSON.stringify(T.dbDiff(was, c.db));
+      }
+      r = T.execute(sql, A.dbFor('bank'), A.execOpts('bank')); return r.error || !r.results.length ? null : JSON.stringify(r.results[r.results.length - 1].rows);
+    }
     return {
       el: root, title: t[1], answer: sqlEl(parts.join(' ')), ready: function () { return values().length > 0; },
       solve: function () { chips.forEach(function (c) { pool.appendChild(c); }); parts.forEach(function (p) { line.appendChild(chips.filter(function (c) { return c._v === p && c.parentNode === pool; })[0]); }); api.change(); },
@@ -482,7 +492,7 @@
     });
   };
   MODE.miss = function (view) {
-    var g = state(), list = allTasks(mods().map(function (m) { return m.id; })).filter(function (x) { return g.miss[x.id]; });
+    var g = state(), list = allTasks(allMods().map(function (m) { return m.id; })).filter(function (x) { return g.miss[x.id]; });
     if (!list.length) { finish(shell(view, { back: '#/games' }), { good: false, icon: 'check-circle', title: 'Ошибок нет', text: 'Здесь собираются задания, в которых вы ошиблись.' }); return; }
     series(view, { items: K.shuffle(list).slice(0, ROUND), retry: true, clears: true, back: '#/games', end: function (sh) { finish(sh, { good: true, icon: 'refresh', title: 'Ошибки разобраны', text: 'Осталось в списке: ' + Object.keys(state().miss).length + '.', xp: reward(false, 0, 'работа над ошибками') }); } });
   };
@@ -645,22 +655,30 @@
     return h('a.g-tile' + (o.cls ? '.' + o.cls : ''), { href: o.href, 'data-guide': o.guide || null }, h('span.g-tic', I(o.icon, 24)), h('span.g-tt', h('b', o.title), h('small', o.text)), o.badge ? h('span.g-tb', o.badge) : null);
   }
   A.route(/^#\/games$/, function (view) {
-    var g = state(), page = h('div.page'), nMiss = Object.keys(g.miss).length, nDue = due().length, cm = current(), S = Games.stats();
+    var g = state(), page = h('div.page'), nMiss = Object.keys(g.miss).length, nDue = due().length, cm = current(), S = Games.stats(), my = mods(), other = allMods().filter(function (m) { return my.indexOf(m) < 0; });
     view.appendChild(page);
-    page.appendChild(h('div.card-head', h('h1', 'Игры'), h('span.muted', 'модулей сыграно: ' + S.played + ' из ' + S.all + ' · на три звезды: ' + S.perfect)));
+    page.appendChild(h('div.card-head', h('h1', 'Игры'), h('span.muted', 'модулей сыграно: ' + S.played + ' из ' + Math.max(S.all, S.played) + ' · на три звезды: ' + S.perfect)));
     page.appendChild(h('div.g-tiles', { 'data-guide': 'games-daily' },
       tile({ href: '#/play/warm', icon: 'flame', title: 'Разминка дня', text: g.day.warm ? 'Сделана. Завтра — новый набор' : '6 заданий из пройденного · +' + XP.warm + ' XP', cls: g.day.warm ? 'done' : 'hot', badge: g.day.warm ? I('check', 16) : null }),
       tile({ href: '#/play/blitz', icon: 'zap', title: 'Блиц', text: g.blitz ? 'Рекорд: ' + g.blitz : '60 секунд: подходит или нет?' }),
       tile({ href: '#/play/cards/mix', icon: 'cards', title: 'Карточки на сегодня', text: nDue ? 'Пора повторить' : 'Пока нечего повторять', badge: nDue || null }),
       tile({ href: '#/play/miss', icon: 'refresh', title: 'Мои ошибки', text: nMiss ? 'Разобрать и закрыть' : 'Ошибок нет', badge: nMiss || null })));
     page.appendChild(h('h2', 'Путь по модулям'));
-    var path = h('div.g-path', { 'data-guide': 'games-path' });
-    mods().forEach(function (m, i) {
+    page.appendChild(pathOf(my, true));
+    if (other.length) {
+      var more = h('details.other-mods', h('summary', h('span.om-t', h('b', 'Игры других направлений'), h('small', 'по модулям, которых нет в вашем направлении')), I('chevron-down', 18)));
+      more.addEventListener('toggle', function () { if (more.open && !more.dataset.f) { more.dataset.f = 1; more.appendChild(pathOf(other)); } });
+      page.appendChild(more);
+    }
+    function pathOf(list, main) {
+    var path = h('div.g-path', main ? { 'data-guide': 'games-path' } : {});
+    list.forEach(function (m, i) {
       var r = g.m[m.id] || {}, shift = [0, 1, 1.5, 1, 0, -1, -1.5, -1][i % 8];
       var node = h('a.g-node' + (r.stars ? '.done' : '') + (m === cm ? '.cur' : ''), { href: '#/games/' + m.id }, h('span.g-dot', r.stars >= 3 ? I('trophy', 26) : String(m.num)), h('span.g-nt', h('b', m.title), stars(r.stars), h('small', [r.cross ? 'кроссворд' : '', r.test >= 80 ? 'тест ' + r.test + '%' : ''].filter(Boolean).join(' · '))), m === cm ? h('span.g-here', r.stars ? 'играть' : 'начать здесь') : null);
       node.style.setProperty('--s', shift); path.appendChild(node);
     });
-    page.appendChild(path);
+    return path;
+    }
     page.appendChild(h('p.muted.small', 'Игры помогают запомнить и не влияют на прохождение курса: уроки и модули засчитываются отдельно. Играть можно в любой модуль. За первое прохождение XP больше, за повторы — до ' + REPEAT_CAP + ' в день.'));
   });
   A.route(/^#\/games\/([\w-]+)$/, function (view, id) {
@@ -677,6 +695,7 @@
     page.appendChild(h('div.row-btns', h('a.btn', { href: '#/m/' + id }, I('course', 18), 'Уроки модуля'), h('a.btn.ghost', { href: '#/games' }, 'Все игры')));
   });
   // Плашка на главной и строка на странице модуля
+  Games.tile = tile;
   Games.homeCard = function () {
     if (!mods().length) return null;
     var g = peek(), warm = g.day && g.day.d === U.today() && g.day.warm;

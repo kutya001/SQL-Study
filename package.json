@@ -1,14 +1,15 @@
 {
   "name": "sql-study",
-  "version": "1.6.0",
-  "description": "SELECT с нуля — интерактивный курс T-SQL (только SELECT) в браузере, без сервера и установки",
+  "version": "2.0.0",
+  "description": "SELECT с нуля — интерактивный курс и справочник по Microsoft SQL Server в браузере, без сервера и установки",
   "private": true,
   "license": "AGPL-3.0-only",
   "scripts": {
     "build": "node tools/build-index.js && node tools/build-pwa.js",
-    "check": "node tools/validate-course.js && node tools/validate-packs.js && node tools/test-engine.js && node tools/validate-guide.js && node tools/validate-games.js && node tools/validate-scenes.js && node tools/build-index.js --check && node tools/build-pwa.js --check",
+    "check": "node tools/check.js",
     "check:guide": "node tools/validate-guide.js",
     "check:course": "node tools/validate-course.js",
+    "check:docs": "node tools/validate-docs.js",
     "check:packs": "node tools/validate-packs.js",
     "serve": "python3 -m http.server 8000",
     "check:engine": "node tools/test-engine.js"

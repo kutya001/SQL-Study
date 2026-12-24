@@ -1,11 +1,9 @@
 // Проверка анимаций (content/scenes/*.js): у каждого модуля и урока есть сцена, все варианты строятся,
 // последний кадр совпадает с ответом движка, подсвеченный кусок есть в запросе, ключи не повторяются.
 //   node tools/validate-scenes.js
-const path = require('path');
-const { loadAll } = require('./lib');
-const root = path.resolve(__dirname, '..'), { packs } = loadAll();
-require(path.join(root, 'js/app/scenekit.js'));
-['modules', 'lessons-1', 'lessons-2', 'packs'].forEach(f => require(path.join(root, 'content/scenes', f + '.js')));
+const { loadAll, load, FILES, C } = require('./lib');
+const { packs } = loadAll();
+load(['js/app/scenekit.js'].concat(FILES.scenes(C)));
 const K = globalThis.SceneKit, S = globalThis.SCENES, errors = [];
 let scenes = 0, variants = 0, frames = 0, asks = 0;
 const err = (w, m) => errors.push(w + ' — ' + m), dup = a => a.find((x, i) => a.indexOf(x) !== i), bad = x => /undefined|NaN/.test(JSON.stringify(x));

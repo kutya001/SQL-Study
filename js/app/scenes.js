@@ -8,7 +8,7 @@
 
   /* ================= Рисуем кадр ================= */
   function long(t) { return t.length > 13 && t.indexOf(' ') > 0 ? '.long' : ''; }   // на телефоне такие ячейки переносятся по словам
-  function cell(v, cls) { return h('td' + (v === 'NULL' ? '.nul' : '') + long(v) + (cls || ''), v); }
+  function cell(v, cls) { return h('td' + (v === 'NULL' ? '.nul' : v === '✕' || v === '?' ? '.no' : '') + long(v) + (cls || ''), v); }
   var DRAW = {
     table: function (b) {
       var hot = b.hot || [], tags = b.rows.some(function (r) { return r.tag; });
@@ -17,7 +17,7 @@
           h('tbody', b.rows.map(function (r) {
             return h('tr' + (r.s ? '.s-' + r.s : '') + (r.g !== undefined ? '.g' + (r.g % 6) : ''), { 'data-k': b.id + '/' + r.k, 'data-from': r.from || null, 'data-s': r.s || '' },
               r.c.map(function (v, i) { return cell(v, (hot.indexOf(i) >= 0 ? '.hot' : '') + (r.hc && r.hc.indexOf(i) >= 0 ? '.new' : '')); }), tags ? h('td.tg', r.tag || '') : null);
-          })))), b.rows.length ? null : h('div.sc-empty', 'строк нет'));
+          })))), b.rows.length ? null : h('div.sc-empty', 'строк нет'), b.note ? h('div.sc-note', b.note) : null);
     },
     zones: function (b) {
       return h('div.sc-block.sc-zones', b.boxes.map(function (x) {
@@ -57,9 +57,9 @@
   }
   // Подсветка куска запроса поверх раскраски синтаксиса
   function sqlBox(sql, hl) {
-    var el = h('pre.sc-sql', { html: (G.highlightSQL ? G.highlightSQL(sql) : U.esc(sql)).replace(/\n$/, '') }), at = hl ? sql.indexOf(hl) : -1;
+    var el = h('pre.sc-sql', { html: (G.highlightSQL ? G.highlightSQL(sql) : U.esc(sql)).replace(/\n$/, '') }), at = !hl ? -1 : Array.isArray(hl) ? hl[0] : sql.indexOf(hl);
     if (at < 0) return el;
-    var w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), list = [], n, pos = 0, end = at + hl.length;
+    var w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), list = [], n, pos = 0, end = Array.isArray(hl) ? hl[1] : at + hl.length;
     while ((n = w.nextNode())) { list.push([n, pos]); pos += n.length; }
     list.forEach(function (p) {
       var a = Math.max(at - p[1], 0), b = Math.min(end - p[1], p[0].length); if (a >= b) return;
@@ -71,7 +71,8 @@
   /* ================= Проигрыватель ================= */
   // kind: modules | lessons; o: { compact } — без заголовка (в окне заголовок уже есть)
   function view(kind, id, o) {
-    var sc = S[kind][id]; if (!sc) return null; o = o || {};
+    // вместо сценария урока можно передать готовый показ: { title, params, film(p) } — так работает js/app/live.js
+    var sc = kind && kind.film ? kind : S[kind][id]; if (!sc) return null; o = o || {}; id = id || 'live';
     var p = K.defaults(sc), film, at = 0, timer = null, playing = false, asking = false, solved = {}, fb = null, measured = 0;
     var params = h('div.sc-params'), code = h('div.sc-code'), say = h('div.sc-say', { 'aria-live': 'polite' }), stage = h('div.sc-stage'), dots = h('div.sc-dots'), bar = h('div.sc-bar');
     var root = h('section.sc', { tabindex: '-1', 'aria-label': 'Анимация: ' + sc.title, 'data-scene': id }, o.compact ? null : h('div.sc-head', h('span.sc-ic', I('film', 18)), h('div', h('div.sc-k', kind === 'modules' ? 'Модуль на примере из жизни' : 'Анимация к уроку'), h('h3', sc.title))), params, code, say, stage, bar);
@@ -111,9 +112,9 @@
       bBack.disabled = at === 0 && !asking; bPlay.disabled = asking;
       U.clear(bPlay); bPlay.appendChild(I(playing ? 'pause' : 'play', 18)); bPlay.title = playing ? 'Пауза (пробел)' : 'Смотреть подряд (пробел)'; bPlay.setAttribute('aria-label', bPlay.title);
       U.clear(bNext); bNext.classList.toggle('primary', !asking); (asking ? ['Показать ответ'] : last ? [I('refresh', 16), 'Сначала'] : [at ? 'Дальше' : 'Начать', I('arrow-right', 16)]).forEach(function (x) { bNext.appendChild(typeof x === 'string' ? document.createTextNode(x) : x); });
-      U.clear(dots); film.frames.forEach(function (f, i) { dots.appendChild(h('button.sc-dot' + (i === at ? '.on' : i < at ? '.past' : '') + (f.ask ? '.q' : ''), { title: 'Кадр ' + (i + 1) + ' из ' + film.frames.length, 'aria-label': 'Кадр ' + (i + 1) + ' из ' + film.frames.length, onclick: function () { pause(); fb = null; go(i); } })); });
+      dots.classList.toggle('many', film.frames.length > 8); U.clear(dots); film.frames.forEach(function (f, i) { dots.appendChild(h('button.sc-dot' + (i === at ? '.on' : i < at ? '.past' : '') + (f.ask ? '.q' : ''), { title: 'Кадр ' + (i + 1) + ' из ' + film.frames.length, 'aria-label': 'Кадр ' + (i + 1) + ' из ' + film.frames.length, onclick: function () { pause(); fb = null; go(i); } })); });
     }
-    function load() { clearTimeout(timer); playing = false; asking = false; solved = {}; fb = null; at = 0; film = K.build(sc, p); measure(); show(true); }
+    function load() { clearTimeout(timer); playing = false; asking = false; solved = {}; fb = null; at = 0; film = sc.film ? sc.film(p) : K.build(sc, p); measure(); show(true); }
     function go(i) { if (i < 0) i = 0; if (i !== at + 1) fb = null; asking = false; root.classList.remove('asking'); at = i; show(); }
     // кнопка с фокусом могла исчезнуть или выключиться — тогда стрелки должны работать дальше
     function focused() { return root.contains(document.activeElement); }
@@ -141,10 +142,12 @@
       buttons(); refocus(had);
     }
     function reveal(ok, text) { solved[at + 1] = 1; fb = text ? [ok, text] : null; go(at + 1); }
+    // длинный запрос прокручивается к подсвеченному месту
+    function seeMark() { var p = code.firstChild, m = U.qs('mark', code); if (m && p.scrollHeight > p.clientHeight + 2) p.scrollTop = Math.max(0, m.offsetTop - p.offsetTop - 24); }
     /* ---- показ кадра ---- */
     function show(first) {
       var f = film.frames[at], had = focused();
-      U.clear(code); code.appendChild(sqlBox(f.sql || film.sql, f.hl));
+      U.clear(code); code.appendChild(sqlBox(f.sql || film.sql, f.hl)); seeMark();
       U.clear(say); if (fb) say.appendChild(h('div.sc-fb' + (fb[0] ? '.ok' : '.bad'), I(fb[0] ? 'check-circle' : 'x-circle', 17), h('span', fb[1])));
       say.appendChild(h('p', { html: K.markup(f.say) }));
       paint(f, first); buttons(); refocus(had);
@@ -179,14 +182,15 @@
     function links(f, live) {
       var o = U.qs('.sc-links', stage); if (o) o.remove();
       stack(f); if (!f.links || !f.links.length) return;
-      var NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg'), base = stage.getBoundingClientRect();
-      svg.setAttribute('class', 'sc-links'); svg.setAttribute('aria-hidden', 'true'); svg.setAttribute('width', base.width); svg.setAttribute('height', base.height);
+      var NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg'), base = stage.getBoundingClientRect(), z = base.width / stage.offsetWidth || 1;   // окно открывается с увеличением — координаты приводим к обычному размеру
+      svg.setAttribute('class', 'sc-links'); svg.setAttribute('aria-hidden', 'true'); svg.setAttribute('width', stage.offsetWidth); svg.setAttribute('height', stage.offsetHeight);
+      function box(e) { var r = e.getBoundingClientRect(); return { left: (r.left - base.left) / z, right: (r.right - base.left) / z, top: (r.top - base.top) / z, height: r.height / z }; }
       f.links.forEach(function (l, i) {
         var a = U.qs('[data-k="' + l.a + '"]', stage), b = U.qs('[data-k="' + l.b + '"]', stage); if (!a || !b) return;
-        a = a.getBoundingClientRect(); b = b.getBoundingClientRect();
-        var ay = a.top + a.height / 2 - base.top, by = b.top + b.height / 2 - base.top, d, side = b.left >= a.right - 2 || a.left >= b.right - 2;
-        if (side) { var r = b.left >= a.right - 2, x1 = (r ? a.right : a.left) - base.left, x2 = (r ? b.left : b.right) - base.left, m = (x1 + x2) / 2; d = 'M' + x1 + ' ' + ay + 'C' + m + ' ' + ay + ' ' + m + ' ' + by + ' ' + x2 + ' ' + by; }
-        else { var ax = a.left - base.left, bx = b.left - base.left, q = Math.max(3, Math.min(ax, bx) - 8 - (i % 5) * 4); d = 'M' + ax + ' ' + ay + 'C' + q + ' ' + ay + ' ' + q + ' ' + ay + ' ' + q + ' ' + (ay + (by > ay ? 12 : -12)) + 'L' + q + ' ' + (by + (by > ay ? -12 : 12)) + 'C' + q + ' ' + by + ' ' + q + ' ' + by + ' ' + bx + ' ' + by; }
+        a = box(a); b = box(b);
+        var ay = a.top + a.height / 2, by = b.top + b.height / 2, d, side = b.left >= a.right - 2 || a.left >= b.right - 2;
+        if (side) { var r = b.left >= a.right - 2, x1 = r ? a.right : a.left, x2 = r ? b.left : b.right, m = (x1 + x2) / 2; d = 'M' + x1 + ' ' + ay + 'C' + m + ' ' + ay + ' ' + m + ' ' + by + ' ' + x2 + ' ' + by; }
+        else { var ax = a.left, bx = b.left, q = Math.max(3, Math.min(ax, bx) - 8 - (i % 5) * 4); d = 'M' + ax + ' ' + ay + 'C' + q + ' ' + ay + ' ' + q + ' ' + ay + ' ' + q + ' ' + (ay + (by > ay ? 12 : -12)) + 'L' + q + ' ' + (by + (by > ay ? -12 : 12)) + 'C' + q + ' ' + by + ' ' + q + ' ' + by + ' ' + bx + ' ' + by; }
         var e = document.createElementNS(NS, 'path'); e.setAttribute('d', d); e.setAttribute('class', 'l' + (i % 6)); svg.appendChild(e);
         if (live) { var len = e.getTotalLength ? e.getTotalLength() : 400; e.animate([{ strokeDasharray: len + ' ' + len, strokeDashoffset: len, opacity: 0.2 }, { strokeDasharray: len + ' ' + len, strokeDashoffset: 0, opacity: 1 }], { duration: 480, delay: 420 + Math.min(i, 8) * 110, fill: 'backwards', easing: 'ease-out' }); }
       });
@@ -216,9 +220,10 @@
 
   /* ================= Где показываем ================= */
   function title(kind, id) { var s = S[kind][id]; return s ? s.title : ''; }
+  function show(sc) { return open(sc); }
   function open(kind, id) {
     var v = view(kind, id, { compact: true }); if (!v) return null;
-    var m = U.modal(title(kind, id), v, [{ text: 'Закрыть' }]); m.el.classList.add('sc-modal'); v.scene.fit(); v.focus({ preventScroll: true });
+    var m = U.modal(kind.film ? kind.title : title(kind, id), v, [{ text: 'Закрыть' }]); m.el.classList.add('sc-modal'); v.scene.fit(); v.focus({ preventScroll: true });
     return m;
   }
   // На телефоне и планшете внизу уже есть панели, поэтому анимация открывается в отдельном окне
@@ -242,13 +247,19 @@
     page.appendChild(h('h1', 'Анимации'));
     page.appendChild(h('p.muted.page-sub', { 'data-guide': 'anim-intro' }, 'Как работает каждая тема — по кадрам. Меняйте условия, отвечайте на вопросы, возвращайтесь назад. На прохождение уроков это не влияет.'));
     A.activePacks().forEach(function (p, pi) {
-      var mods = A.packModules(p); if (!mods.length) return;
+      var mods = A.myModules(p), other = A.packModules(p).filter(function (m) { return mods.indexOf(m) < 0; }); if (!mods.length) return;
       page.appendChild(h('h2.sc-pack', p.title));
-      mods.forEach(function (m, i) {
+      mods.forEach(function (m, i) { group(page, m, i); });
+      if (other.length) {
+        var more = h('details.other-mods', h('summary', h('span.om-t', h('b', 'Анимации других направлений'), h('small', 'к модулям, которых нет в вашем направлении')), I('chevron-down', 18)));
+        more.addEventListener('toggle', function () { if (more.open && !more.dataset.f) { more.dataset.f = 1; other.forEach(function (m) { group(more, m, 1); }); } });
+        page.appendChild(more);
+      }
+      function group(page, m, i) {
         function card(kind, id, sub) { return S[kind][id] ? h('button.sc-card' + (kind === 'modules' ? '.mod' : ''), { onclick: function () { open(kind, id); } }, h('span.sc-ic', I(kind === 'modules' ? 'layers' : 'film', 17)), h('span', h('b', title(kind, id)), h('span.muted.small', sub))) : null; }
         page.appendChild(h('section.sc-group', pi || i ? {} : { 'data-guide': 'anim-list' }, h('h3', 'Модуль ' + m.num + '. ' + m.title), h('div.sc-grid', card('modules', m.id, 'пример из жизни'), m.lessons.map(function (l) { return card('lessons', l.id, 'урок: ' + l.title); }))));
-      });
+      }
     });
   });
-  G.Scenes = { view: view, open: open, moduleCard: moduleCard, lessonCard: lessonCard, lessonButton: lessonButton, title: title };
+  G.Scenes = { view: view, open: open, show: show, moduleCard: moduleCard, lessonCard: lessonCard, lessonButton: lessonButton, title: title };
 })(window);
