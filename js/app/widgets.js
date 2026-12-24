@@ -443,7 +443,124 @@
     return h('div.widget', t);
   };
 
-  W.names = ['joinViz', 'nullTruth', 'likeViz', 'setsViz', 'windowViz', 'dateDiffViz', 'betweenViz', 'groupViz', 'caseViz', 'execOrder', 'excelMap'];
+  /* ---------------- Индексы: куча, B-дерево, поиск и просмотр ----------------
+     opts: { rows: 48, perPage: 4, value: 29, mode: 'seek'|'scan'|'range'|'heap', title, note } — страницы учебные: на них помещается perPage строк */
+  W.indexViz = function (opts) {
+    var N = Math.min(96, Math.max(12, opts.rows || 48)), P = Math.min(8, Math.max(2, opts.perPage || 4)), F = 4, mode = opts.mode || 'seek', val = opts.value || Math.round(N * 0.6), timer = null, pos = 0, path = [];
+    // порядок строк в куче — «как вставляли»: перемешан, но всегда одинаково
+    var heap = []; for (var i = 0; i < N; i++) heap.push(1 + (i * 29 + 7) % N); if (new Set(heap).size !== N) { heap = []; for (i = 0; i < N; i++) heap.push(i % 2 ? N - (i - 1) / 2 : i / 2 + 1); }
+    function pages(l) { var r = []; for (var k = 0; k < l.length; k += P) r.push(l.slice(k, k + P)); return r; }
+    var hp = pages(heap), sorted = heap.slice().sort(function (a, b) { return a - b; }), leaf = pages(sorted), mid = [], root;
+    for (i = 0; i < leaf.length; i += F) mid.push({ from: i, keys: leaf.slice(i, i + F).map(function (p) { return p[0]; }) }); root = { keys: mid.map(function (m) { return m.keys[0]; }) };
+    var MODES = [{ label: 'Поиск по индексу', k: 'seek' }, { label: 'Диапазон', k: 'range' }, { label: 'Просмотр индекса', k: 'scan' }, { label: 'Таблица-куча', k: 'heap' }];
+    var el = h('div.widget.w-index'), stage = h('div.ix-stage'), note = h('div.w-note', { 'aria-live': 'polite' }), cnt = h('div.ix-count'), sql = h('div'), inp = h('input.inp', { type: 'number', min: 1, max: N, value: val, 'aria-label': 'Искомое значение' });
+    el.appendChild(h('div.w-title', opts.title || 'Сколько страниц прочитает сервер'));
+    el.appendChild(seg(MODES, function (o) { mode = o.k; start(true); }, MODES.map(function (m) { return m.k; }).indexOf(mode)));
+    el.appendChild(h('div.ix-bar', h('label', 'Найти id = ', inp), h('button.btn.small.primary', { type: 'button', onclick: function () { start(true); } }, 'Показать'), h('button.btn.small', { type: 'button', onclick: function () { stop(); if (pos < path.length) { pos++; draw(); } } }, 'Шаг'), cnt));
+    el.appendChild(sql); el.appendChild(stage); el.appendChild(note);
+    inp.addEventListener('change', function () { val = Math.min(N, Math.max(1, Math.round(+inp.value || 1))); inp.value = val; start(true); });
+    function stop() { if (timer) clearInterval(timer); timer = null; }
+    // список страниц в том порядке, в каком их читает сервер
+    function build() {
+      if (mode === 'heap') return hp.map(function (p, k) { return { id: 'h' + k, keys: p }; });
+      var mi = 0, li = 0; mid.forEach(function (m, k) { if (val >= m.keys[0]) mi = k; }); leaf.forEach(function (p, k) { if (val >= p[0]) li = k; });
+      if (mode === 'scan') { mi = 0; li = 0; } var r = [{ id: 'r', keys: root.keys }, { id: 'm' + mi, keys: mid[mi].keys }], to = mode === 'seek' ? li : mode === 'scan' ? leaf.length - 1 : Math.min(leaf.length - 1, leaf.findIndex(function (p) { return p[p.length - 1] >= Math.min(N, val + 2 * P); }));
+      for (var k = li; k <= to; k++) r.push({ id: 'l' + k, keys: leaf[k] }); return r;
+    }
+    function hitKey(k) { return mode === 'range' ? k >= val && k <= Math.min(N, val + 2 * P) : k === val; }
+    function start(play) { stop(); path = build(); pos = play ? 1 : path.length; draw(); var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches; if (!play || calm) { pos = path.length; draw(); return; } timer = setInterval(function () { if (!document.body.contains(el)) { stop(); return; } pos++; draw(); if (pos >= path.length) stop(); }, path.length > 6 ? 260 : 700); }
+    function page(id, keys, lead) {
+      var at = path.slice(0, pos).map(function (p) { return p.id; }).indexOf(id), now = at === pos - 1, isLeaf = !lead;
+      return h('div.ix-page' + (at >= 0 ? '.read' : '') + (now ? '.now' : ''), { title: (lead ? 'Служебная страница индекса: первые значения страниц ниже' : 'Страница со строками') + (at >= 0 ? '. Прочитана ' + (at + 1) + '-й' : '') }, at >= 0 ? h('span.ix-n', String(at + 1)) : null, keys.map(function (k) { return h('span.ix-key' + (isLeaf && at >= 0 && hitKey(k) ? '.hit' : ''), String(k)); }));
+    }
+    function draw() {
+      U.clear(stage); var total = mode === 'heap' ? hp.length : leaf.length + mid.length + 1, done = pos >= path.length;
+      if (mode === 'heap') { stage.appendChild(h('div.ix-cap', 'Куча: строки лежат в порядке вставки')); stage.appendChild(h('div.ix-row.wrap', hp.map(function (p, k) { return page('h' + k, p); }))); }
+      else {
+        stage.appendChild(h('div.ix-cap', 'Корень')); stage.appendChild(h('div.ix-row', page('r', root.keys, true)));
+        stage.appendChild(h('div.ix-cap', 'Промежуточный уровень')); stage.appendChild(h('div.ix-row', mid.map(function (m, k) { return page('m' + k, m.keys, true); })));
+        stage.appendChild(h('div.ix-cap', 'Листья: сами строки по порядку id')); stage.appendChild(h('div.ix-row.wrap', leaf.map(function (p, k) { return page('l' + k, p); })));
+      }
+      U.clear(cnt); cnt.appendChild(h('b', String(Math.min(pos, path.length)))); cnt.appendChild(document.createTextNode(' ' + U.plural(Math.min(pos, path.length), 'страница прочитана', 'страницы прочитаны', 'страниц прочитано') + ' из ' + total));
+      U.clear(sql); sql.appendChild(sqlBox(mode === 'range' ? 'SELECT * FROM T WHERE id BETWEEN ' + val + ' AND ' + Math.min(N, val + 2 * P) : 'SELECT * FROM T WHERE id = ' + val + (mode === 'scan' ? '  -- условие, которое мешает поиску: id + 0 = ' + val : '')));
+      note.textContent = !done ? (mode === 'heap' ? 'Порядка нет: нужная строка может лежать где угодно, приходится читать страницу за страницей.' : mode === 'scan' ? 'Искать по дереву нельзя, поэтому листья читаются подряд, все до одного.' : pos === 1 ? 'Корень подсказывает, в какую страницу спуститься.' : pos === 2 ? 'Ещё один уровень — и мы на нужном листе.' : 'Дальше страницы читаются подряд, пока значения подходят.')
+        : opts.note || { seek: 'Поиск (Index Seek): ' + path.length + ' страницы вместо ' + leaf.length + '. У таблицы в тысячу раз больше дерево станет выше всего на один-два уровня.', range: 'Поиск начала диапазона и чтение подряд: лишних страниц почти нет.', scan: 'Просмотр (Index Scan): прочитаны все листья. Так бывает, когда столбец в условии спрятан внутри функции или вычисления.', heap: 'Просмотр таблицы (Table Scan): прочитаны все страницы. Даже найдя строку, сервер идёт до конца: вдруг есть ещё одна.' }[mode];
+    }
+    start(false); return el;
+  };
+
+  /* ---------------- Два плана рядом ----------------
+     opts: { pack: 'bank', setup: 'скрипт для обоих', a: { title, sql, setup }, b: { title, sql, setup }, note } — планируется последняя инструкция каждого скрипта */
+  W.planCompare = function (opts) {
+    var A = G.App, pack = opts.pack || 'bank', db = opts.db || A.dbFor(pack), xo = opts.db ? {} : A.execOpts(pack), PV = G.PlanView, el = h('div.widget.w-plans');
+    function one(q) { var p = T.plan(q.sql, db, { dbs: xo.dbs, now: xo.now, setup: [opts.setup, q.setup].filter(Boolean).join('\nGO\n') || null }), l = p.stmts.filter(function (s) { return s.root; }), s = l[l.length - 1]; return { q: q, s: s, err: p.error || (p.stmts[0] && p.stmts[0].error), t: s ? PV.total(s) : null }; }
+    var x = [one(opts.a), one(opts.b)], bad = x.filter(function (y) { return !y.s; })[0]; if (bad) return h('div.widget', G.Grid.errorBox(bad.err || { number: 0, message: 'План не построен.' }));
+    var top = Math.max(1, x[0].t.reads, x[1].t.reads), win = x[0].t.reads === x[1].t.reads ? (x[0].t.cost <= x[1].t.cost * 0.98 ? 0 : x[1].t.cost <= x[0].t.cost * 0.98 ? 1 : -1) : x[0].t.reads < x[1].t.reads ? 0 : 1;
+    el.appendChild(h('div.w-title', opts.title || 'Два способа — два плана'));
+    if (opts.setup) el.appendChild(U.more(['Что создано заранее', 'Скрыть'], function () { return sqlBox(opts.setup); }));
+    el.appendChild(h('div.pc-grid', x.map(function (y, i) {
+      return h('div.pc-col' + (win === i ? '.win' : ''), h('div.pc-h', h('b', y.q.title || (i ? 'Второй' : 'Первый')), win === i ? h('span.pc-win', 'дешевле') : null), y.q.setup ? sqlBox(y.q.setup) : null, sqlBox(y.q.sql),
+        h('div.pc-bar', { title: 'Логические чтения: страницы по 8 КБ' }, h('i', { style: { width: Math.max(2, 100 * y.t.reads / top) + '%' } }), h('span', PV.reads(y.t.reads))), PV.tree(y.s, { compact: true }));
+    })));
+    var r = Math.max(x[0].t.reads, x[1].t.reads) / Math.max(1, Math.min(x[0].t.reads, x[1].t.reads));
+    el.appendChild(h('div.w-note', opts.note || (win < 0 ? 'Планы одинаковы по работе: для сервера это один и тот же запрос.' : 'Чтений меньше ' + (r >= 1.5 ? 'в ' + PV.num(Math.round(r)) + ' ' + U.plural(Math.round(r), 'раз', 'раза', 'раз') : 'ненамного') + ' — «' + (x[win].q.title || 'вариант ' + (win + 1)) + '». Нажмите на оператор, чтобы узнать, что он делает.')));
+    return el;
+  };
+
+  /* ---------------- Два сеанса: блокировки и уровни изоляции ----------------
+     opts: { scenario: 'dirty', scenarios: ['dirty', 'lost'], level: 'READ COMMITTED', rcsi: false, pack: 'bank', setup, custom: { title, text, a, b, order, vary, levels, rcsi } } */
+  W.twoSessions = function (opts) {
+    var A = G.App, db = opts.db || A.dbFor(opts.pack || 'bank'), all = T.locksScenarios, list = (opts.custom ? [opts.custom] : []).concat((opts.scenarios || (opts.scenario ? [opts.scenario] : opts.custom ? [] : Object.keys(all))).map(function (k) { return all[k]; })), cur = list[0], level = opts.level || null, rcsi = !!opts.rcsi, steps = [], at = 1;
+    var el = h('div.widget.w-two'), pick = h('div'), ctl = h('div.ts-ctl'), text = h('div.ts-text'), line = h('div.ts-line', { 'aria-live': 'polite' }), locks = h('div.ts-locks'), nav = h('div.w-nav');
+    el.appendChild(h('div.w-title', opts.title || 'Два сеанса работают с одной таблицей'));
+    if (list.length > 1) { el.appendChild(pick); pick.appendChild(h('div.chips', list.map(function (s, i) { return h('button.chip' + (i ? '' : '.on'), { type: 'button', onclick: function () { U.qsa('.chip', pick).forEach(function (c, j) { c.classList.toggle('on', j === i); }); cur = s; level = null; rcsi = false; run(); } }, s.title); }))); }
+    [text, ctl, line, nav, locks].forEach(function (x) { el.appendChild(x); });
+    function run() {
+      var lv = level && cur.levels.indexOf(level) >= 0 ? level : level && opts.level === level ? level : cur.levels ? cur.levels[0] : 'READ COMMITTED', v = cur.vary || ''; level = lv; U.clear(ctl); U.clear(text); text.textContent = cur.text || '';
+      if (cur.levels && cur.levels.length > 1) ctl.appendChild(h('div', h('div.w-cap', 'Уровень изоляции ' + (v === 'ab' ? 'обоих сеансов' : 'сеанса ' + v.toUpperCase())), seg(cur.levels, function (o) { level = o; run(); }, Math.max(0, cur.levels.indexOf(lv)))));
+      if (cur.rcsi && lv === 'READ COMMITTED') { var ch = h('input', { type: 'checkbox', checked: rcsi, onchange: function () { rcsi = ch.checked; run(); } }); ctl.appendChild(h('label.w-check', ch, ' READ_COMMITTED_SNAPSHOT ON — читать последнюю зафиксированную версию')); }
+      try { steps = T.locksLab(db, { a: cur.a, b: cur.b, order: cur.order, setup: [opts.setup, cur.setup].filter(Boolean).join('\nGO\n') || null, isolationA: v.indexOf('a') >= 0 ? lv : cur.isolationA, isolationB: v.indexOf('b') >= 0 ? lv : cur.isolationB, rcsi: rcsi && lv === 'READ COMMITTED' || cur.forceRcsi }); } catch (e) { steps = []; U.clear(line); line.appendChild(G.Grid.errorBox(e)); return; }
+      at = opts.open ? steps.length : 1; draw();
+    }
+    var ST = { ok: '', wait: 'ждёт', resumed: 'дождался', error: 'ошибка' }, AN = { dirty: 'грязное чтение', nonrepeatable: 'неповторяемое чтение', phantom: 'фантом', lost: 'потерянное обновление', deadlock: 'взаимоблокировка', conflict: 'конфликт версий' };
+    function result(s) { if (s.result && s.result.rows.length && s.result.rows.length <= 5) return h('div.ts-res', s.result.columns.map(function (c, i) { return h('span', c + ' = ', h('b', s.result.rows.map(function (r) { return r[i] === null ? 'NULL' : r[i]; }).join(', '))); })); if (s.result) return h('div.ts-res', 'строк: ' + s.result.rows.length); return null; }
+    function draw() {
+      U.clear(line); U.clear(nav); U.clear(locks);
+      steps.slice(0, at).forEach(function (s, i) {
+        var waiting = s.status === 'wait' && !steps.slice(i + 1, at).some(function (x) { return x.who === s.who && (x.status === 'resumed' || x.status === 'error'); });
+        line.appendChild(h('div.ts-step.' + s.who + '.st-' + s.status + (i === at - 1 ? '.now' : '') + (waiting ? '.waiting' : ''), h('div.ts-h', h('span.ts-n', String(s.n)), h('b', 'Сеанс ' + s.who.toUpperCase()), ST[s.status] ? h('span.ts-st', ST[s.status]) : null, s.anomaly ? h('span.ts-an', AN[s.anomaly]) : null), sqlBox(s.sql), result(s), s.error ? h('div.ts-err', 'Ошибка ' + s.error.number + ': ' + s.error.message) : null, s.note ? h('div.ts-note', s.note) : null));
+      });
+      var end = at >= steps.length; if (end && steps.waiting.length) line.appendChild(h('div.w-note.warn', 'Сеанс ' + steps.waiting.map(function (w) { return w.toUpperCase(); }).join(', ') + ' так и ждёт: второй сеанс не завершил транзакцию.'));
+      nav.appendChild(h('span.ts-pos', 'Шаг ' + at + ' из ' + steps.length)); nav.appendChild(h('button.btn.small', { type: 'button', disabled: at <= 1, onclick: function () { at = Math.max(1, at - 1); draw(); } }, 'Назад')); nav.appendChild(h('button.btn.small', { type: 'button', disabled: end, onclick: function () { at = steps.length; draw(); } }, 'До конца')); nav.appendChild(h('button.btn.small.primary', { type: 'button', disabled: end, onclick: function () { at++; draw(); } }, 'Следующий шаг'));
+      var s = steps[at - 1]; if (!s) return; locks.appendChild(h('div.w-cap', 'Блокировки после шага ' + at));
+      if (!s.locks.length) { locks.appendChild(h('p.muted', 'Блокировок нет.')); return; }
+      ['a', 'b'].forEach(function (w) { // одинаковые блокировки многих строк показываем одной записью
+        var g = {}, ord = []; s.locks.filter(function (l) { return l.who === w; }).forEach(function (l) { var k = [l.state, l.mode, l.type, l.object].join('|'); if (!g[k]) { g[k] = { l: l, keys: [] }; ord.push(g[k]); } if (l.key) g[k].keys.push(l.key); }); if (!ord.length) return;
+        locks.appendChild(h('div.ts-lk', h('b', 'Сеанс ' + w.toUpperCase()), ord.map(function (x) { var l = x.l, what = { TABLE: 'таблица', KEY: 'строка', RID: 'строка', RANGE: 'диапазон' }[l.type]; return h('span.ts-lock.' + l.state, { title: l.mode + ' — ' + (T.lockModes[l.mode] || '') + (x.keys.length > 1 ? '. Ключи: ' + x.keys.slice(0, 12).join(', ') + (x.keys.length > 12 ? '…' : '') : '') }, h('b', l.mode), ' ' + (x.keys.length > 1 ? U.plural(x.keys.length, 'строка', 'строки', 'строк') + ' ' + l.object + ': ' + x.keys.length : what + ' ' + l.object + (x.keys[0] ? ' ' + x.keys[0] : '')), h('i', { held: 'держит', wait: 'ждёт', passed: 'взял и снял' }[l.state])); })));
+      });
+    }
+    run(); return el;
+  };
+
+  /* ---------------- Секции ----------------
+     opts: { bounds: ['2025-07-01', …], right: true, from: '2026-01-01', to: '2026-07-01' } — таблица строится из Transactions учебного банка */
+  W.partitionViz = function (opts) {
+    var A = G.App, db = opts.db || A.dbFor('bank'), bounds = opts.bounds || ['2025-07-01', '2026-01-01', '2026-07-01'], right = opts.right !== false, el = h('div.widget.w-part'), out = h('div'), q = 0;
+    var Q = [{ label: 'Полугодие', w: "d >= '" + (opts.from || '2026-01-01') + "' AND d < '" + (opts.to || '2026-07-01') + "'" }, { label: 'Один день', w: "d = '" + (opts.from || '2026-01-01') + "'" }, { label: 'YEAR(d) = 2026', w: 'YEAR(d) = 2026' }, { label: 'Без условия', w: '' }];
+    el.appendChild(h('div.w-title', opts.title || 'Какие секции прочитает запрос')); el.appendChild(h('div.w-cap', 'Куда попадает сама граница')); el.appendChild(seg(['RANGE RIGHT', 'RANGE LEFT'], function (o, i) { right = !i; draw(); }, right ? 0 : 1));
+    el.appendChild(h('div.w-cap', 'Условие запроса')); el.appendChild(seg(Q, function (o, i) { q = i; draw(); })); el.appendChild(out);
+    function draw() {
+      U.clear(out); var setup = 'CREATE PARTITION FUNCTION pfOps (date) AS RANGE ' + (right ? 'RIGHT' : 'LEFT') + ' FOR VALUES (' + bounds.map(function (b) { return "'" + b + "'"; }).join(', ') + ');\nCREATE PARTITION SCHEME psOps AS PARTITION pfOps ALL TO ([PRIMARY]);\nCREATE TABLE Ops (id int NOT NULL, d date NOT NULL, s money NULL, CONSTRAINT PK_Ops PRIMARY KEY (id, d)) ON psOps(d);\nINSERT INTO Ops SELECT TransactionID, CAST(TransDate AS date), Amount FROM Transactions;';
+      var c = T.cloneDb(db), r = T.execute(setup, c, { write: true }), sql = 'SELECT SUM(s) FROM Ops' + (Q[q].w ? ' WHERE ' + Q[q].w : ''); if (r.error) { out.appendChild(G.Grid.errorBox(r.error)); return; }
+      var t = c.tables.ops, info = T.partitionInfo(c, t), counts = T.partitionCounts(c, t), s = T.plan(sql, c, {}).stmts[0], acc = T.planFind(s.root, function (n) { return n.partitions; })[0], hit = acc ? acc.partitions.list : counts.map(function (_, i) { return i + 1; }), max = Math.max.apply(null, counts);
+      out.appendChild(sqlBox(sql)); out.appendChild(h('div.pt-row', counts.map(function (n, i) { var on = hit.indexOf(i + 1) >= 0; return h('div.pt-box' + (on ? '.on' : ''), { title: on ? 'Эта секция читается' : 'Секция пропущена: подходящих строк в ней быть не может' }, h('b', 'Секция ' + (i + 1)), h('span.pt-r', info.range(i + 1).text.split(' и ').map(function (x) { return h('span', 'd ' + x); })), h('span.pt-n', G.PlanView.num(n) + ' строк'), h('i', { style: { height: Math.max(3, 46 * n / max) + 'px' } }), h('em', on ? 'читается' : 'пропущена')); })));
+      out.appendChild(h('div.w-note', hit.length === counts.length ? (q === 2 ? 'Функция над столбцом секционирования: сервер не может понять, какие секции нужны, и читает все — ' + G.PlanView.reads(G.PlanView.total(s).reads) + '.' : 'Прочитаны все секции: ' + G.PlanView.reads(G.PlanView.total(s).reads) + '.') : 'Прочитано секций: ' + hit.length + ' из ' + counts.length + ', ' + G.PlanView.reads(G.PlanView.total(s).reads) + '. Остальные сервер отсёк ещё до чтения.'));
+      out.appendChild(U.more(['Как создана таблица', 'Скрыть'], function () { return sqlBox(setup); }));
+    }
+    draw(); return el;
+  };
+
+  W.names = ['joinViz', 'nullTruth', 'likeViz', 'setsViz', 'windowViz', 'dateDiffViz', 'betweenViz', 'groupViz', 'caseViz', 'execOrder', 'excelMap', 'indexViz', 'planCompare', 'twoSessions', 'partitionViz'];
   W.render = function (name, opts) {
     if (!W[name]) return h('div.err-box', 'Виджет не найден: ' + name);
     try { return W[name](opts || {}); }

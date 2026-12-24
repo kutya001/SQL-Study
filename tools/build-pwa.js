@@ -5,6 +5,7 @@
 // Версия — отпечаток содержимого всех файлов курса: изменился любой файл — у учеников появится «Вышло обновление».
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const root = path.resolve(__dirname, '..');
+globalThis.window = globalThis;
 // Номер версии берётся из первой записи content/changelog.js и переносится в package.json
 require(path.join(root, 'content/changelog.js'));
 const LOG = globalThis.CHANGELOG, num = v => v.split('.').reduce((s, x) => s * 1000 + +x, 0), pkgFile = path.join(root, 'package.json'), pkg = fs.readFileSync(pkgFile, 'utf8');
@@ -17,12 +18,19 @@ const files = ['index.html', 'manifest.webmanifest'];
 const walk = (dir, ok) => fs.readdirSync(path.join(root, dir), { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1).forEach(e => {
   const p = dir + '/' + e.name; if (e.isDirectory()) walk(p, ok); else if (ok.test(e.name)) files.push(p);
 });
+// Список файлов загрузчика — js/files.js, тот же, что в браузере
+require(path.join(root, 'content/course.js')); require(path.join(root, 'js/engine/files.js')); require(path.join(root, 'js/files.js'));
+const need = globalThis.COURSE_FILES.all(globalThis.COURSE);
 walk('css', /\.css$/); walk('js', /\.js$/); walk('content', /\.js$/); walk('icons', /\.png$/);
 files.push('schemas/index.js');
 const hash = crypto.createHash('sha256');
 files.forEach(f => { let b = fs.readFileSync(path.join(root, f)); if (!/\.png$/.test(f)) b = Buffer.from(b.toString('utf8').replace(/\r\n/g, '\n').replace(f === 'index.html' ? /\?v=[0-9a-f]+/g : /$^/, '')); hash.update(f + '\0').update(b); });
 // всё, что перечислено в загрузчике index.html, должно попасть в список
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+const gone = need.filter(f => f[0] !== '?' && !files.includes(f));
+if (gone.length) { console.log('ОШИБКА: файлы из js/files.js и content/course.js не найдены: ' + gone.join(', ')); process.exit(1); }
+const idle = files.filter(f => /^(js|content)\//.test(f) && !['content/course.js', 'js/files.js', 'js/engine/files.js'].includes(f) && !need.includes(f) && !need.includes('?' + f));
+if (idle.length) console.log('внимание: файлы есть, но не подключены (moduleFiles, docFiles в content/course.js или js/files.js): ' + idle.join(', '));
 const lost = [...html.matchAll(/['"]\??((?:js|css|content|schemas|icons)\/[\w./-]+\.\w+)(?:\?v=[0-9a-f]+)?['"]/g)].map(m => m[1]).filter(f => !files.includes(f));
 if (lost.length) { console.log('ОШИБКА: файлы из index.html не попали в sw.js: ' + lost.join(', ')); process.exit(1); }
 const ver = hash.digest('hex').slice(0, 12), page = html.replace(/\?v=[0-9a-f]+/g, '?v=' + ver);

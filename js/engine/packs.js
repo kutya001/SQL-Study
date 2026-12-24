@@ -461,6 +461,7 @@
     if (!pack.db) {
       pack.db = pack.buildDb ? pack.buildDb() : PF.buildDb(pack);
       pack.db.name = pack.dbName;
+      if (T.attachKeys) T.attachKeys(pack.db, pack.pks, pack.relations);   // ключи и связи базы — настоящие ограничения
     }
     return pack.db;
   };

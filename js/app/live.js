@@ -41,6 +41,11 @@
     return out;
   }
   function readCtes(t, i, st) {
+    if (t[i] && t[i].w === 'XMLNAMESPACES') {     // WITH XMLNAMESPACES (…) — не таблица: идёт перед каждой частью запроса
+      for (st.nsA = t[i].pos, i += 2; t[i] && (t[i].w !== ')' || t[i].d); i++);
+      if (t[i]) { st.nsB = t[i].pos + 1; i++; }
+      if (t[i] && t[i].w === ',') i++; else { st.main = t[i] ? t[i].pos : st.a; return i; }
+    }
     while (t[i] && t[i].type === 'id') {
       var c = { name: t[i].v, a: t[i].pos }; i++;
       while (t[i] && t[i].w !== 'AS') i++;
@@ -84,14 +89,14 @@
     selects.forEach(function (st, n) {
       var before = sql.slice(0, st.a); if (before.trim() && !/;\s*$/.test(before)) before += ';\n';
       var tag = selects.length > 1 ? 'Запрос ' + (n + 1) + ': ' : '', heads = [];
-      function pre(k) { return before + (k ? 'WITH ' + heads.slice(0, k).join(',\n') + '\n' : ''); }
+      function pre(k) { var hs = (st.nsB ? [sql.slice(st.nsA, st.nsB)] : []).concat(heads.slice(0, k)); return before + (hs.length ? 'WITH ' + hs.join(',\n') + '\n' : ''); }
       st.ctes.forEach(function (c, k) {
         var body = cut(sql, c.from, c.to).replace(/^\s+/, '');
         heads.push(sql.slice(c.a, c.b));
         if (c.rec) out.push({ kind: 'rec', name: tag + c.name, sql: body, run: pre(k + 1) + 'SELECT * FROM ' + quote(c.name), at: n, pre: '' });
         else explode(tag + c.name, body, pre(k), n);
       });
-      explode(tag + (st.ctes.length || selects.length > 1 ? 'сам запрос' : 'Весь запрос'), cut(sql, st.ctes.length ? st.main : st.a, st.b), pre(st.ctes.length), n);
+      explode(tag + (st.ctes.length || selects.length > 1 ? 'сам запрос' : 'Весь запрос'), cut(sql, st.ctes.length || st.nsB ? st.main : st.a, st.b), pre(st.ctes.length), n);
     });
     function quote(n) { return '[' + n + ']'; }
     function explode(name, text, pre, at) {
@@ -236,6 +241,7 @@
       add(S1 === 'DISTINCT' ? (cutN ? '**DISTINCT** убрал повторы: было ' + num(was.ids.length) + ', стало ' + num(st.total) + '.' : '**DISTINCT** повторов не нашёл — здесь он лишний.') : S1 === 'TOP' ? '**TOP** оставил ' + num(st.total) + ' из ' + num(was.ids.length) + '.' : '**OFFSET / FETCH** взял ' + num(st.total) + ' из ' + num(was.ids.length) + '.', out(st, alive, { note: note(alive.length, st.total) }), H);
     });
     add(last.total ? 'Готово: в результате ' + rowsN(last.total) + '.' : 'Результат пустой: до конца не дошла ни одна строка.', out(last, alive, { name: 'Результат', result: true, note: note(alive.length, last.total) }));
+    if (S.FOR && rs) add('**' + S.FOR.cols[0] + '** собрал ' + (last.total === 1 ? 'строку' : 'все строки') + ' в один текст: ' + rowsN(last.total) + ' → одно значение.', result(rs, 1));
     return { sql: sql, frames: fr };
 
     /* ---- вспомогательное ---- */
@@ -323,13 +329,21 @@
     return { list: list, one: ps.length === 1, kind: p.kind };
   };
 
+  // Показать в движении можно только чтение: скрипт, который что-то меняет или состоит из команд языка, кадрами не разобрать
+  var CMD = /\b(?:INSERT|UPDATE|DELETE|MERGE|TRUNCATE|CREATE|ALTER|DROP|EXEC|EXECUTE|IF|WHILE|BEGIN|COMMIT|ROLLBACK|PRINT|GRANT|REVOKE|DENY|BACKUP|RESTORE|DBCC|KILL|CURSOR|GOTO|THROW|RAISERROR|RETURN|WAITFOR|GO)\b/i;
+  L.ok = function (sql) {
+    var code = G.Checker ? G.Checker.stripCode(sql) : String(sql);
+    return !CMD.test(code.replace(/\[[^\]]*\]/g, ' ').replace(/\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?#\w+(?:\s*,\s*#\w+)*/gi, ' '));
+  };
+
   /* ================= Окна ================= */
-  function execFor(packId) {
-    var A = G.App, db = A.dbFor(packId), xo = A.execOpts(packId), now = T.localNow ? T.localNow() : undefined;   // одно «сейчас» на все части
-    return function (sql, o) { return T.execute(sql, db, Object.assign({}, xo, { now: now, trace: false }, o)); };
+  // ctx — своя база вместо учебной: { db, xo } (песочница)
+  function execFor(packId, ctx) {
+    var A = G.App, db = ctx && ctx.db || A.dbFor(packId), xo = ctx && ctx.xo || A.execOpts(packId), now = xo.now != null ? xo.now : T.localNow();   // одно «сейчас» на все части
+    return function (sql, o) { return T.execute(sql, db, Object.assign({}, xo, { now: now, trace: false, write: false, session: null }, o)); };
   }
-  L.open = function (sql, packId) {
-    var U = G.U, ps, exec = execFor(packId || 'bank');
+  L.open = function (sql, packId, ctx) {
+    var U = G.U, ps, exec = execFor(packId || 'bank', ctx);
     try { ps = L.parts(sql); } catch (e) { ps = []; }
     if (!ps.length) { U.toast('Показать можно только запрос SELECT', 'warn'); return null; }
     ps = ps.slice(-10);
@@ -338,11 +352,12 @@
     return G.Scenes.show(sc);
   };
   // Кнопка для вкладок результата
-  L.button = function (sql, packId) {
-    return G.U.h('button.btn.small.live-btn', { type: 'button', title: 'Показать в движении: что происходит со строками на каждом шаге вашего запроса', 'data-guide': 'live', onclick: function () { L.open(sql, packId); } }, G.Icon('film', 16), G.U.h('span.bl', 'Показать в движении'));
+  L.button = function (sql, packId, ctx) {
+    return G.U.h('button.btn.small.live-btn', { type: 'button', title: 'Показать в движении: что происходит со строками на каждом шаге вашего запроса', 'data-guide': 'live', onclick: function () { L.open(sql, packId, ctx); } }, G.Icon('film', 16), G.U.h('span.bl', 'Показать в движении'));
   };
   // «Где расхождение»: лишние и недостающие строки, число строк на каждом этапе
   L.compare = function (task, sql, packId) {
+    if (task.write) return compareWrite(task, sql, packId);
     var U = G.U, h = U.h, exec = execFor(packId), mine = exec(sql), sol = exec(task.solution), Ch = G.Checker, box = h('div.live-cmp');
     if (mine.error || sol.error) return null;
     var a = Ch.lastSet(mine), b = Ch.lastSet(sol), d = a && b && a.columns.length === b.columns.length ? Ch.diff(a, b) : null, m = L.steps(sql, exec), s = L.steps(task.solution, exec);
@@ -365,4 +380,32 @@
     w.el.classList.add('solid');
     return box;
   };
+  // Задача на изменение: какая таблица после скрипта ученика отличается от таблицы после решения
+  function compareWrite(task, sql, packId) {
+    var A = G.App, U = G.U, h = U.h, Ch = G.Checker, r = Ch.check(task, sql, A.dbFor(packId), Object.assign({ diff: true }, A.execOpts(packId))), p = r.probe, box = h('div.live-cmp');
+    if (!r.res || (r.res.error && !p)) return null;
+    box.appendChild(h('p', r.msg));
+    if (p && p.eerr) {
+      box.appendChild(h('h4', 'Проверочная команда')); box.appendChild(code(p.sql));
+      box.appendChild(h('p', 'После решения она заканчивается ошибкой ' + p.eerr.number + ': ', h('i', p.eerr.message)));
+      box.appendChild(p.uerr ? h('p', 'После вашего скрипта — ошибкой ' + p.uerr.number + ': ', h('i', p.uerr.message)) : h('p', 'После вашего скрипта она выполняется, то есть база пропускает то, что должна запрещать.'));
+    } else if (p && p.uerr) { box.appendChild(h('h4', 'Проверочный запрос')); box.appendChild(code(p.sql)); box.appendChild(G.Grid.errorBox(p.uerr)); }
+    else if (p && p.user && p.exp) {
+      var u = p.user, e = p.exp, name = p.name ? 'Таблица ' + p.name : 'Проверочный запрос';
+      box.appendChild(h('h4', name)); box.appendChild(h('p.muted.small', 'Сравнивается ответ на один и тот же запрос после вашего скрипта и после решения:')); box.appendChild(code(p.sql));
+      if (u.columns.length === e.columns.length) {
+        var d = Ch.diff(u, e);
+        part('Лишнее у вас', d.extra, 'bad', 'Так быть не должно: эти строки не изменены, изменены неверно или не удалены.', u);
+        part('Должно быть', d.missing, 'warn', 'Такие строки есть после решения, а у вас их нет.', e);
+      } else box.appendChild(h('table.kv.live-steps', h('tr', h('td', 'Столбцы у вас'), h('td', u.columns.join(', '))), h('tr', h('td', 'Столбцы в решении'), h('td', e.columns.join(', ')))));
+    } else if (r.exp && (task.check || {}).result && Ch.lastSet(r.res) && Ch.lastSet(r.exp)) {
+      var a = Ch.lastSet(r.res), b = Ch.lastSet(r.exp);
+      if (a.columns.length === b.columns.length) { var d2 = Ch.diff(a, b); part('Лишние строки', d2.extra, 'bad', 'Есть у вас, но в результате их быть не должно.', a); part('Не хватает строк', d2.missing, 'warn', 'Должны быть в результате, но у вас их нет.', b); }
+    }
+    if (r.diff && r.diff.length && G.DbDiff) { box.appendChild(h('h4', 'Что изменил ваш скрипт')); box.appendChild(G.DbDiff.view(r.diff)); }
+    U.modal('Где расхождение', box, [{ text: 'Закрыть', primary: true }]).el.classList.add('solid');
+    return box;
+    function code(s) { var c = h('pre.code'); c.innerHTML = G.highlightSQL(s); return c; }
+    function part(title, list, cls, hint, rs) { if (!list.length) return; box.appendChild(h('h4.' + cls, title + ': ' + num(list.length))); box.appendChild(h('p.muted.small', hint)); box.appendChild(G.Grid.table(rs.columns, list.slice(0, 8), rs.kinds, { max: 8 })); }
+  }
 })(typeof window !== 'undefined' ? window : globalThis);

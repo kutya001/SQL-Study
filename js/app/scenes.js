@@ -247,12 +247,18 @@
     page.appendChild(h('h1', 'Анимации'));
     page.appendChild(h('p.muted.page-sub', { 'data-guide': 'anim-intro' }, 'Как работает каждая тема — по кадрам. Меняйте условия, отвечайте на вопросы, возвращайтесь назад. На прохождение уроков это не влияет.'));
     A.activePacks().forEach(function (p, pi) {
-      var mods = A.packModules(p); if (!mods.length) return;
+      var mods = A.myModules(p), other = A.packModules(p).filter(function (m) { return mods.indexOf(m) < 0; }); if (!mods.length) return;
       page.appendChild(h('h2.sc-pack', p.title));
-      mods.forEach(function (m, i) {
+      mods.forEach(function (m, i) { group(page, m, i); });
+      if (other.length) {
+        var more = h('details.other-mods', h('summary', h('span.om-t', h('b', 'Анимации других направлений'), h('small', 'к модулям, которых нет в вашем направлении')), I('chevron-down', 18)));
+        more.addEventListener('toggle', function () { if (more.open && !more.dataset.f) { more.dataset.f = 1; other.forEach(function (m) { group(more, m, 1); }); } });
+        page.appendChild(more);
+      }
+      function group(page, m, i) {
         function card(kind, id, sub) { return S[kind][id] ? h('button.sc-card' + (kind === 'modules' ? '.mod' : ''), { onclick: function () { open(kind, id); } }, h('span.sc-ic', I(kind === 'modules' ? 'layers' : 'film', 17)), h('span', h('b', title(kind, id)), h('span.muted.small', sub))) : null; }
         page.appendChild(h('section.sc-group', pi || i ? {} : { 'data-guide': 'anim-list' }, h('h3', 'Модуль ' + m.num + '. ' + m.title), h('div.sc-grid', card('modules', m.id, 'пример из жизни'), m.lessons.map(function (l) { return card('lessons', l.id, 'урок: ' + l.title); }))));
-      });
+      }
     });
   });
   G.Scenes = { view: view, open: open, show: show, moduleCard: moduleCard, lessonCard: lessonCard, lessonButton: lessonButton, title: title };

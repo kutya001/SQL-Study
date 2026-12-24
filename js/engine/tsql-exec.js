@@ -9,17 +9,31 @@
   var MAX_ROWS = 2000000;
   var NONAME = '(Отсутствует имя столбца)';
   var qid = 0;
+  var maskSeen = false;   // в компилируемом выражении встретился замаскированный столбец (MASKED, tsql-admin.js)
 
   function sub(C, o) { var r = {}; for (var k in C) r[k] = C[k]; for (var j in o) r[j] = o[j]; return r; }
+  // Остановка самим движком (зациклились, слишком много строк): номер −2, как у тайм-аута в SqlClient, а не из числа пользовательских; TRY … CATCH её не ловит
+  function stopErr(msg, line) { var e = err(-2, msg, line); e.stop = true; return e; }
+  T.stopErr = stopErr;
   function tick(session) {
     if (++session.ticks % 20000 === 0 && Date.now() > session.deadline) {
-      throw err(50001, 'Запрос выполнялся слишком долго и был остановлен учебным движком. Проверьте условия соединения (ON) и фильтры — возможно, получается огромное количество строк.');
+      throw stopErr('Запрос выполнялся слишком долго и был остановлен учебным движком. Проверьте условия соединения (ON) и фильтры — возможно, получается огромное количество строк.');
     }
   }
 
   /* ================= Области видимости ================= */
   function Scope(cols, parent, boundary) { this.cols = cols; this.parent = parent || null; this.boundary = boundary || null; }
-  function mkCol(name, type, alias) { return { name: name, lname: (name || '').toLowerCase(), type: type, alias: alias ? alias.toLowerCase() : '', adisp: alias || '' }; }
+  // cl — чьи правила сравнения у текстового столбца (T.collOf); у констант из подзапроса метки нет
+  function mkCol(name, type, alias, cl) { var c = { name: name, lname: (name || '').toLowerCase(), type: type, alias: alias ? alias.toLowerCase() : '', adisp: alias || '' }; if (cl) c.cl = cl.e || cl.bad ? T.collLabel(cl.n) : cl; return c; }
+  // Столбец таблицы: правила — его собственные
+  function tabCol(name, type, alias) { return mkCol(name, type, alias, type.kind === 'str' ? T.collLabel(type.coll) : null); }
+  // Строка собрана из других: у неё общая с ними сортировка
+  function lab(r, list, line) { if (r.type.kind === 'str' && !r.cl) { var cl = T.collOf(list, line); if (cl) r.cl = cl; } return r; }
+  // Вид значений выражения для сортировки, группировки и DISTINCT
+  function kOf(c, C, line, op) { return c.type.kind === 'str' ? T.collKind([c], C, line, op || 'сортировки') : c.type.kind; }
+  // Сравнение двух значений такого вида
+  function cmpAny(x, y) { return x < y ? -1 : x > y ? 1 : 0; }
+  function comparer(kind) { return kind === 'str' ? T.cmpStr : kind === 'guid' || kind.slice(0, 3) === 'str' ? function (x, y) { return T.cmpVal(x, y, kind); } : cmpAny; }
 
   function allNames(scope) {
     var out = [];
@@ -78,6 +92,8 @@
           var key = rel + ':' + found;
           if (!b.scope.boundary.keys[key]) { b.scope.boundary.keys[key] = 1; b.scope.boundary.refs.push({ rel: rel, idx: found }); }
         }
+        if (s.cols[found].guard) s.cols[found].guard(line);   // столбец запрещён правами
+        if (s.cols[found].type.mask) maskSeen = true;
         return { depth: depth, idx: found, type: s.cols[found].type, col: s.cols[found] };
       }
       if (s.boundary) crossed.push({ scope: s, depth: depth });
@@ -155,7 +171,7 @@
   function val(n, C) {
     var r = cx(n, C);
     if (r.type === BOOL) {
-      var op = n.type === 'cmp' ? n.op : n.type === 'and' ? 'AND' : n.type === 'or' ? 'OR' : n.type === 'like' ? 'LIKE' : n.type === 'in' ? 'IN' : n.type === 'between' ? 'BETWEEN' : n.type === 'isnull' ? 'IS' : n.type === 'exists' ? 'EXISTS' : n.type === 'not' ? 'NOT' : '=';
+      var op = n.type === 'cmp' ? n.op : n.type === 'and' ? 'AND' : n.type === 'or' ? 'OR' : n.type === 'like' ? 'LIKE' : n.type === 'in' ? 'IN' : n.type === 'between' ? 'BETWEEN' : n.type === 'isnull' || n.type === 'isdist' ? 'IS' : n.type === 'func' ? n.name : n.type === 'exists' ? 'EXISTS' : n.type === 'not' ? 'NOT' : '=';
       var e = err(102, 'Неправильный синтаксис около конструкции "' + op + '".', n.line);
       e.hintText = 'Условие (сравнение, AND/OR, LIKE, IN...) нельзя использовать как значение столбца. Чтобы вывести результат проверки, оберните его в CASE WHEN ... THEN 1 ELSE 0 END или IIF(условие, 1, 0).';
       throw e;
@@ -178,8 +194,9 @@
     if (from.kind === 'null') return function () { return null; };
     if (from.kind === target.kind && from.kind !== 'str' && from.kind !== 'decimal') return a.fn;
     if (from.kind === 'str' && target.kind === 'str') {
-      if (target.len >= 0 && (from.len < 0 || from.len > target.len)) return function (ctx) { var v = a.fn(ctx); return v === null ? null : v.substr(0, target.len); };
-      return a.fn;
+      var af = from.n && !target.n ? function (ctx) { var v = a.fn(ctx); return v === null ? null : T.toVarchar(v); } : a.fn;
+      if (target.len >= 0 && (from.len < 0 || from.len > target.len)) return function (ctx) { var v = af(ctx); return v === null ? null : v.substr(0, target.len); };
+      return af;
     }
     if ((from.kind === 'int' || from.kind === 'decimal' || from.kind === 'bit') && target.kind === 'decimal' && from.kind !== 'decimal') return a.fn;
     if (from.kind === 'decimal' && target.kind === 'decimal') {
@@ -192,9 +209,12 @@
   }
 
   // Приведение двух операндов к общему типу для сравнения
-  function coerce(list, C, line) {
+  // op — как назвать сравнение в ошибке 468 (у столбцов разная сортировка)
+  function coerce(list, C, line, op) {
     var t = TY.nul();
     list.forEach(function (x) { t = T.strongerType(t, x.type); });
+    var xk = T.xkinds[t.kind];
+    if (xk && xk.noCompare) throw xk.noCompare(line, list);
     if (t.kind === 'null') return { kind: 'null', fns: list.map(function () { return function () { return null; }; }) };
     if (t.kind === 'datetime' && list.some(function (x) { return x.type.kind === 'time'; })) {
       var te = err(402, 'Типы данных datetime и time несовместимы в операторе сравнения.', line);
@@ -215,11 +235,14 @@
       if (x.type.kind === 'date' && target.kind === 'datetime') return x.fn;
       return convFn(x, target, C);
     });
+    if (xk && xk.cmpFn) fns = fns.map(xk.cmpFn);
     var kind = target.kind;
     if (kind === 'int' || kind === 'decimal' || kind === 'float' || kind === 'bit') kind = 'num';
+    if (kind === 'str') kind = T.collKind(list, C, line, op);
     return { kind: kind, fns: fns };
   }
 
+  var OPNAME = { '=': 'equal to', '<>': 'not equal to', '<': 'less than', '>': 'greater than', '<=': 'less than or equal to', '>=': 'greater than or equal to' };
   function cmpOp(op, c) {
     switch (op) {
       case '=': return c === 0; case '<>': return c !== 0; case '<': return c < 0;
@@ -235,7 +258,7 @@
       for (var i = 0; i < C.keys.length; i++) {
         if (C.keys[i].rk === k) {
           var ki = i;
-          return { type: C.keys[i].type, fn: function (ctx) { return ctx.row.keys[ki]; } };
+          return { type: C.keys[i].type, cl: C.keys[i].cl, fn: function (ctx) { return ctx.row.keys[ki]; } };
         }
       }
     }
@@ -255,13 +278,13 @@
             throw err(8120, 'Столбец "' + nm + '" недопустим в списке выбора, поскольку он не содержится ни в агрегатной функции, ни в предложении GROUP BY.', n.line);
           }
           var idx = r.idx;
-          return { type: r.type, fn: function (ctx) { return ctx.row[idx]; } };
+          return { type: r.type, cl: r.col.cl, fn: function (ctx) { return ctx.row[idx]; } };
         }
-        return { type: r.type, fn: accessor(r.depth, r.idx) };
+        return { type: r.type, cl: r.col.cl, fn: accessor(r.depth, r.idx) };
       }
       case 'var': {
         var lname = n.name.toLowerCase(), vars = C.session.vars;
-        if (!vars[lname]) throw err(137, 'Необходимо объявить скалярную переменную "' + n.name + '".', n.line);
+        if (!vars[lname] || vars[lname].table) throw err(137, 'Необходимо объявить скалярную переменную "' + n.name + '".', n.line);
         return { type: vars[lname].type, fn: function () { return vars[lname].value; } };
       }
       case 'sysvar': return sysvar(n, C);
@@ -277,9 +300,9 @@
       case 'bin': return arith(n, C);
       case 'cmp': {
         var L = val(n.left, C), R = val(n.right, C);
-        var co = coerce([L, R], C, n.line), lf = co.fns[0], rf = co.fns[1], kind = co.kind, op = n.op;
+        var co = coerce([L, R], C, n.line, OPNAME[n.op]), lf = co.fns[0], rf = co.fns[1], kind = co.kind, op = n.op, cf = comparer(kind);
         if (kind === 'null') return { type: BOOL, fn: function () { return null; } };
-        return { type: BOOL, fn: function (ctx) { var x = lf(ctx); if (x === null) return null; var y = rf(ctx); if (y === null) return null; return cmpOp(op, kind === 'str' || kind === 'guid' ? T.cmpStr(x, y) : (x < y ? -1 : x > y ? 1 : 0)); } };
+        return { type: BOOL, fn: function (ctx) { var x = lf(ctx); if (x === null) return null; var y = rf(ctx); if (y === null) return null; return cmpOp(op, cf(x, y)); } };
       }
       case 'and': {
         var A = cond(n.left, C), B = cond(n.right, C);
@@ -299,8 +322,8 @@
       }
       case 'between': {
         var E = val(n.expr, C), LO = val(n.lo, C), HI = val(n.hi, C);
-        var cb = coerce([E, LO, HI], C, n.line), ef = cb.fns[0], lof = cb.fns[1], hif = cb.fns[2], bk = cb.kind, bneg = n.not;
-        var cmpb = bk === 'str' ? T.cmpStr : function (x, y) { return x < y ? -1 : x > y ? 1 : 0; };
+        var cb = coerce([E, LO, HI], C, n.line, 'BETWEEN'), ef = cb.fns[0], lof = cb.fns[1], hif = cb.fns[2], bk = cb.kind, bneg = n.not;
+        var cmpb = comparer(bk);
         return {
           type: BOOL, fn: function (ctx) {
             var x = ef(ctx), lo = lof(ctx), hi = hif(ctx);
@@ -315,15 +338,15 @@
       case 'like': {
         var LE = val(n.expr, C), LP = val(n.pattern, C);
         var sf = T.strFn(LE), pf = T.strFn(LP), esc = n.escape ? T.strFn(val(n.escape, C)) : null, lneg = n.not;
-        var cache = {};
+        var cache = {}, lk = T.collKind([LE, LP], C, n.line, 'like'), lai = lk === 'str~ai' || lk === 'str~csai';
         return {
           type: BOOL, fn: function (ctx) {
             var s = sf(ctx), p = pf(ctx);
             if (s === null || p === null) return null;
             var e = esc ? esc(ctx) : null;
             var key = p + '\u0001' + (e || '');
-            var re = cache[key] || (cache[key] = T.likeToRegex(p, e));
-            var m = re.test(s);
+            var re = cache[key] || (cache[key] = T.likeToRegex(p, e, lk));
+            var m = re.test(lai ? T.foldAs(s, lk) : s);
             return lneg ? !m : m;
           }
         };
@@ -335,9 +358,9 @@
       case 'quant': {
         var QL = val(n.left, C), qp = compileSubquery(n.sub, C);
         if (qp.cols.length !== 1) throw err(116, 'Если вложенный запрос не начинается с EXISTS, в списке выбора можно указать только одно выражение.', n.line);
-        var qt = { type: qp.cols[0].type, fn: null };
-        var qco = coerce([QL, qt], C, n.line), qk = qco.kind;
-        var qcmp = qk === 'str' ? T.cmpStr : function (x, y) { return x < y ? -1 : x > y ? 1 : 0; };
+        var qt = { type: qp.cols[0].type, cl: qp.cols[0].cl, fn: null };
+        var qco = coerce([QL, qt], C, n.line, OPNAME[n.op]), qk = qco.kind;
+        var qcmp = comparer(qk);
         var qsrc = qp.cols[0].type, qtarget = T.strongerType(QL.type, qsrc), qop = n.op, isAll = n.quant === 'ALL';
         return {
           type: BOOL, fn: function (ctx) {
@@ -363,7 +386,7 @@
         var CE = val(n.expr, C), to = n.dtype, styleFn = n.style ? val(n.style, C).fn : null, tryM = n.tryMode, sess = C.session, from = CE.type;
         if (from.kind === 'null') return { type: to, fn: function () { return null; } };
         return {
-          type: to, fn: function (ctx) {
+          type: to, cl: from.kind === 'str' && to.kind === 'str' ? T.collOf([CE]) || undefined : undefined, fn: function (ctx) {
             var v = CE.fn(ctx); if (v === null) return null;
             return convert(v, from, to, { style: styleFn ? styleFn(ctx) : null, settings: sess.settings, tryMode: tryM });
           }
@@ -373,23 +396,34 @@
         var sp = compileSubquery(n.query, C);
         if (sp.cols.length !== 1) throw err(116, 'Если вложенный запрос не начинается с EXISTS, в списке выбора можно указать только одно выражение.', n.line);
         return {
-          type: sp.cols[0].type, fn: function (ctx) {
+          type: sp.cols[0].type, cl: sp.cols[0].cl, json: sp.json, fn: function (ctx) {
             var rows = sp.exec(ctx);
             if (rows.length > 1) throw err(512, 'Вложенный запрос вернул больше одного значения. Это запрещено, когда вложенный запрос следует после =, !=, <, <=, >, >= или используется в качестве выражения.', n.line);
             return rows.length ? rows[0][0] : null;
           }
         };
       }
+      case 'collate': {
+        var CO = val(n.expr, C), cname = /^(database|catalog)_default$/i.test(n.name) ? T.dbColl(C.session) : T.collation(n.name, n.line).name;
+        if (CO.type.kind !== 'str' && CO.type.kind !== 'null') throw err(447, 'Тип выражения ' + T.typeName(CO.type) + ' недопустим для предложения COLLATE.', n.line);
+        var clab = { n: cname, e: true };
+        return { type: T.withColl(CO.type.kind === 'null' ? TY.str(1) : CO.type, clab), cl: clab, fn: CO.fn };
+      }
+      case 'identfn': throw err(177, 'Функцию IDENTITY можно использовать только в том случае, если в инструкции SELECT есть предложение INTO.', n.line);
       case 'func': return funcCall(n, C);
+      case 'udf': return T.callUdf(n, C);
+      case 'nextval': return T.nextValue(n, C);
       default:
+        if (T.EXPR[n.type]) return T.EXPR[n.type](n, C);
         throw err(102, 'Неправильный синтаксис.', n.line);
     }
   }
 
   function sysvar(n, C) {
     var s = C.session;
+    if (T.SYSVARS && T.SYSVARS[n.name]) return T.SYSVARS[n.name](s);
     switch (n.name) {
-      case '@@VERSION': return { type: TY.str(200, true), fn: function () { return 'Учебный движок T-SQL (подмножество Microsoft SQL Server 2022, только чтение) — работает в браузере'; } };
+      case '@@VERSION': return { type: TY.str(200, true), fn: function () { return 'Учебный движок T-SQL (подмножество Microsoft SQL Server 2022) — работает в браузере'; } };
       case '@@DATEFIRST': return { type: TY.int('tinyint'), fn: function () { return s.settings.datefirst; } };
       case '@@LANGUAGE': return { type: TY.str(128, true), fn: function () { return s.settings.language === 'russian' ? 'Русский' : 'us_english'; } };
       case '@@ROWCOUNT': return { type: TY.int(), fn: function () { return s.rowcount || 0; } };
@@ -414,12 +448,17 @@
     if (rt.kind === 'null') rt = lt.kind === 'str' ? TY.str(1) : lt;
     var lk = lt.kind, rk = rt.kind;
     var lf = L.fn, rf = R.fn;
+    if (T.xkinds[lk] || T.xkinds[rk] || lt.sub === 'datetime2' || rt.sub === 'datetime2' || lt.nm || rt.nm) { var ax = T.arithX(n, C, L, R, lt, rt); if (ax) return ax; }
     var opName = { '+': 'add', '-': 'subtract', '*': 'multiply', '/': 'divide', '%': 'modulo', '&': '&', '|': '|', '^': '^' }[op];
     // склейка строк
-    if (op === '+' && lk === 'str' && rk === 'str') {
-      var nv = lt.n || rt.n, len = (lt.len < 0 || rt.len < 0) ? -1 : lt.len + rt.len;
-      if (len > (nv ? 4000 : 8000)) len = nv ? 4000 : 8000;
-      return { type: TY.str(len, nv), fn: function (ctx) { var a = lf(ctx); if (a === null) return null; var b = rf(ctx); if (b === null) return null; return a + b; } };
+    if (op === '||' && (lk !== 'str' || rk !== 'str')) {
+      var pe = err(402, 'Типы данных ' + T.typeName(lt) + ' и ' + T.typeName(rt) + ' несовместимы в операторе concat.', n.line);
+      pe.hintText = 'Оператор || склеивает только текст. Число и дату сначала превратите в строку: \'№ \' || CAST(ClientID AS varchar(10)).'; throw pe;
+    }
+    if ((op === '+' || op === '||') && lk === 'str' && rk === 'str') {
+      var nv = lt.n || rt.n, len = (lt.len < 0 || rt.len < 0) ? -1 : lt.len + rt.len, cut = nv ? 4000 : 8000;
+      if (len <= cut) cut = 0; else len = cut;       // без (max) сервер обрезает склеенное до 8000 байт
+      return lab({ type: TY.str(len, nv), fn: function (ctx) { var a = lf(ctx); if (a === null) return null; var b = rf(ctx); if (b === null) return null; return cut ? (a + b).slice(0, cut) : a + b; } }, [L, R], n.line);
     }
     if (lk === 'str' && rk === 'str') throw err(8117, 'Тип данных операнда ' + (lt.n ? 'nvarchar' : 'varchar') + ' недопустим для оператора ' + opName + '.', n.line);
     if (lk === 'guid' || rk === 'guid') throw err(8117, 'Тип данных операнда uniqueidentifier недопустим для оператора ' + opName + '.', n.line);
@@ -480,9 +519,11 @@
           case '-': r = a - b; break;
           case '*': r = a * b; break;
           case '/':
+            if (b === 0 && T.softMath(sess, 'Обнаружено деление на ноль.')) return null;
             if (b === 0) throw err(8134, 'Обнаружена ошибка: деление на ноль.', n.line);
             r = kind === 'int' ? Math.trunc(a / b) : a / b; break;
           case '%':
+            if (b === 0 && T.softMath(sess, 'Обнаружено деление на ноль.')) return null;
             if (b === 0) throw err(8134, 'Обнаружена ошибка: деление на ноль.', n.line);
             r = a % b; break;
           case '&': r = a & b; break;
@@ -490,11 +531,18 @@
           case '^': r = a ^ b; break;
         }
         if (kind === 'decimal') return T.roundHalfAway(r, sc);
+        if (kind === 'int' && !big && (r > 2147483647 || r < -2147483648) && T.softMath(sess, 'Произошло арифметическое переполнение.')) return null;
         if (kind === 'int' && !big && (r > 2147483647 || r < -2147483648)) throw err(8115, 'Ошибка арифметического переполнения при преобразовании выражения к типу данных int.', n.line);
         return r;
       }
     };
   }
+
+  // SET ANSI_WARNINGS OFF вместе с SET ARITHABORT OFF: вместо ошибки в вычислении — NULL и предупреждение (одно на команду)
+  T.softMath = function (S, text) {
+    if (S.settings.ansi_warnings !== false || S.settings.arithabort !== false) return false;
+    if (S.warned !== text) { S.warned = text; if (T.say) T.say(S, text); } return true;
+  };
 
   function inPred(n, C) {
     var X = val(n.expr, C), neg = n.not;
@@ -502,7 +550,7 @@
       var sp = compileSubquery(n.sub, C);
       if (sp.cols.length !== 1) throw err(116, 'Если вложенный запрос не начинается с EXISTS, в списке выбора можно указать только одно выражение.', n.line);
       var st = sp.cols[0].type;
-      var co = coerce([X, { type: st, fn: function () { return null; } }], C, n.line), kind = co.kind;
+      var co = coerce([X, { type: st, cl: sp.cols[0].cl, fn: function () { return null; } }], C, n.line), kind = co.kind;
       var target = T.strongerType(X.type, st);
       var xf = co.fns[0];
       var conv = (st.kind === target.kind || (T.isNum(st) && T.isNum(target)) || (st.kind === 'date' && target.kind === 'datetime')) ? null : function (v) { return convert(v, st, target, { settings: C.session.settings }); };
@@ -529,7 +577,7 @@
     var items = n.list.map(function (e) { return val(e, C); });
     var co2 = coerce([X].concat(items), C, n.line), k2 = co2.kind;
     var xf2 = co2.fns[0], ifs = co2.fns.slice(1);
-    var cmp = k2 === 'str' ? T.cmpStr : function (a, b) { return a < b ? -1 : a > b ? 1 : 0; };
+    var cmp = comparer(k2);
     return {
       type: BOOL, fn: function (ctx) {
         var x = xf2(ctx);
@@ -551,7 +599,7 @@
     var els = n.els ? val(n.els, C) : null;
     var all = els ? results.concat([els]) : results;
     var t = T.unifyTypes(all, C);
-    if (all.every(function (x) { return x.type.kind === 'null'; })) t = TY.int();
+    if (all.every(function (x) { return x.type.kind === 'null'; })) throw nullCase(n.line);
     var rfs = results.map(function (x) { return convFn(x, t, C); });
     var ef = els ? convFn(els, t, C) : function () { return null; };
     var conds;
@@ -560,18 +608,22 @@
       conds = n.whens.map(function (w) {
         var W = val(w.when, C);
         var co = coerce([O, W], C, n.line), k = co.kind;
-        var of = co.fns[0], wf = co.fns[1];
-        return function (ctx) { var a = of(ctx); if (a === null) return null; var b = wf(ctx); if (b === null) return null; return (k === 'str' ? T.cmpStr(a, b) : (a < b ? -1 : a > b ? 1 : 0)) === 0; };
+        var of = co.fns[0], wf = co.fns[1], cf = comparer(k);
+        return function (ctx) { var a = of(ctx); if (a === null) return null; var b = wf(ctx); if (b === null) return null; return cf(a, b) === 0; };
       });
     } else {
       conds = n.whens.map(function (w) { return cond(w.when, C).fn; });
     }
-    return {
+    return lab({
       type: t, fn: function (ctx) {
         for (var i = 0; i < conds.length; i++) if (conds[i](ctx) === true) return rfs[i](ctx);
         return ef(ctx);
       }
-    };
+    }, all, n.line);
+  }
+  function nullCase(line) {
+    var e = err(8133, 'По крайней мере одно из результирующих выражений в спецификации CASE должно быть выражением, отличным от константы NULL.', line);
+    e.hintText = 'Все ответы — NULL, и сервер не может понять, какой тип у столбца. Дайте хотя бы одно значение или CAST(NULL AS int).'; return e;
   }
 
   function funcCall(n, C) {
@@ -579,20 +631,24 @@
     if (n.over) return windowFn(n, C);
     if (AGG[name]) return aggregate(n, C);
     if (name === 'GROUPING' || name === 'GROUPING_ID') return groupingFn(n, C);
+    if (name === 'UPDATE') { var hit = T.triggerUpdated(n, C); return { type: BOOL, fn: function () { return hit; } }; }
     if (WINONLY[name]) throw err(10753, 'Функция "' + name.toLowerCase() + '" должна иметь предложение OVER.', n.line);
     if (name === 'IIF') {
       if (n.args.length !== 3) throw err(174, 'Функции iif требуется 3 аргументов.', n.line);
       var cnd = cond(n.args[0], C), a = val(n.args[1], C), b = val(n.args[2], C);
+      if (a.type.kind === 'null' && b.type.kind === 'null') throw nullCase(n.line);
       var t = T.unifyTypes([a, b], C);
       var af = convFn(a, t, C), bf = convFn(b, t, C);
-      return { type: t, fn: function (ctx) { return cnd.fn(ctx) === true ? af(ctx) : bf(ctx); } };
+      return lab({ type: t, fn: function (ctx) { return cnd.fn(ctx) === true ? af(ctx) : bf(ctx); } }, [a, b], n.line);
     }
     var def = T.FN[name];
     if (!def) {
+      if (T.NOFN[name]) throw T.NOFN[name](n);
       var e = err(195, '"' + n.name.toLowerCase() + '" не является распознаваемым именем встроенной функции.', n.line);
       e.suggest = suggest(n.name, Object.keys(T.FN).concat(Object.keys(AGG)).concat(Object.keys(WINONLY)));
       throw e;
     }
+    if (n.star && def.star) n = sub(n, { star: false, args: C.scope.cols.map(function (c) { return { type: 'col', parts: c.adisp ? [c.adisp, c.name] : [c.name], line: n.line }; }) });
     if (n.star) throw err(102, 'Неправильный синтаксис около конструкции "*".', n.line);
     if (n.distinct) throw err(102, 'Неправильный синтаксис около ключевого слова "DISTINCT".', n.line);
     if (n.args.length < def.min || n.args.length > def.max) {
@@ -600,12 +656,15 @@
       throw err(174, 'Функции ' + name.toLowerCase() + ' требуется ' + need + ' аргументов.', n.line);
     }
     var args = n.args.map(function (x) { return val(x, C); });
-    return def.compile(args, n, C);
+    return lab(def.compile(args, n, C), args, n.line);
   }
 
   /* ---------- агрегаты ---------- */
   function aggType(name, t, line) {
     var k = t.kind;
+    if (T.XAGG[name]) return T.XAGG[name].type(t, line, name);
+    if (k === 'decimal' && t.nm && (name === 'SUM' || name === 'AVG')) return { kind: 'decimal', p: 19, s: 4, nm: 'money' };
+    if (T.xkinds[k] && name !== 'COUNT' && name !== 'COUNT_BIG' && (T.xkinds[k].noCompare || !/^(MIN|MAX|STRING_AGG)$/.test(name))) throw err(8117, 'Тип данных операнда ' + T.typeName(t) + ' недопустим для оператора ' + name.toLowerCase() + '.', line);
     switch (name) {
       case 'COUNT': return TY.int();
       case 'COUNT_BIG': return TY.int('bigint');
@@ -620,7 +679,7 @@
       case 'STDEV': case 'STDEVP': case 'VAR': case 'VARP':
         if (k === 'str' || T.isDateT(t)) throw err(8117, 'Тип данных операнда ' + T.typeName(t) + ' недопустим для оператора ' + name.toLowerCase() + '.', line);
         return TY.float();
-      case 'STRING_AGG': return TY.str(t.kind === 'str' && t.len < 0 ? -1 : (t.n ? 4000 : 8000), t.kind === 'str' && t.n);
+      case 'STRING_AGG': return t.kind !== 'str' ? TY.str(4000, true) : TY.str(t.len < 0 ? -1 : t.n ? 4000 : 8000, t.n);
     }
     return t;
   }
@@ -634,8 +693,9 @@
     }
     var name = n.name;
     var argC = sub(C, { mode: 'row', keys: null, inAgg: true, allowWin: false });
-    var desc = { name: name, distinct: !!n.distinct, star: !!n.star, args: [], within: null };
-    if (n.star) {
+    var desc = { name: name, distinct: !!n.distinct, star: !!n.star, args: [], within: null }, xa = T.XAGG[name];
+    if (xa && xa.prepare) xa.prepare(desc, n, argC);
+    else if (n.star) {
       if (name !== 'COUNT' && name !== 'COUNT_BIG') throw err(102, 'Неправильный синтаксис около конструкции "*".', n.line);
       desc.type = name === 'COUNT' ? TY.int() : TY.int('bigint');
     } else {
@@ -643,20 +703,21 @@
       if (name === 'STRING_AGG') {
         if (n.args.length !== 2) throw err(174, 'Функции string_agg требуется 2 аргументов.', n.line);
         desc.args = [val(n.args[0], argC), val(n.args[1], argC)];
-        if (n.withinGroup) desc.within = n.withinGroup.map(function (o) { var c = val(o.expr, argC); return { fn: c.fn, desc: o.desc, kind: c.type.kind }; });
+        if (n.withinGroup) desc.within = n.withinGroup.map(function (o) { var c = val(o.expr, argC); return { fn: c.fn, desc: o.desc, kind: kOf(c, C, n.line) }; });
       } else {
         if (n.args.length !== 1) throw err(174, 'Функции ' + name.toLowerCase() + ' требуется 1 аргументов.', n.line);
         desc.args = [val(n.args[0], argC)];
       }
-      desc.type = aggType(name, desc.args[0].type, n.line);
-      desc.argKind = desc.args[0].type.kind;
+      desc.type = aggType(name, desc.args[0].type, n.line); desc.line = n.line;
+      desc.argKind = kOf(desc.args[0], C, n.line, name.toLowerCase());
     }
     var k = C.aggs.length;
     C.aggs.push(desc);
-    return { type: desc.type, fn: function (ctx) { return ctx.row.aggs[k]; } };
+    return lab({ type: desc.type, json: !!desc.json, fn: function (ctx) { return ctx.row.aggs[k]; } }, desc.args.slice(0, 1));
   }
   function computeAgg(d, rows, rctx) {
     if (d.star) return rows.length;
+    if (d.compute) return d.compute(rows, rctx);
     var f = d.args[0].fn, vals = [], i, v, keyRows = [];
     for (i = 0; i < rows.length; i++) {
       rctx.row = rows[i];
@@ -717,10 +778,15 @@
           strs = idx.map(function (j) { return strs[j]; });
         }
         rctx.row = keyRows[0] || null;
-        var sep = d.args[1].fn(rctx);
-        return strs.join(sep === null ? '' : sep);
+        var sep = d.args[1].fn(rctx), joined = strs.join(sep === null ? '' : sep);
+        if (type.len > 0 && joined.length > type.len) {
+          var le = err(9829, 'Результат статистического вычисления STRING_AGG превысил предельный размер 8000 байт. Используйте типы больших объектов, чтобы предотвратить усечение результатов.', d.line);
+          le.hintText = 'Приведите склеиваемый текст к типу без ограничения длины: STRING_AGG(CAST(… AS ' + (type.n ? 'nvarchar' : 'varchar') + '(max)), \', \').'; throw le;
+        }
+        return joined;
       }
     }
+    if (T.XAGG[name]) return T.XAGG[name].calc(vals, type, argKind);
     return null;
   }
 
@@ -742,16 +808,16 @@
   /* ---------- оконные функции ---------- */
   function windowFn(n, C) {
     var name = n.name;
-    if (!C.allowWin) throw err(4108, 'Оконные функции могут использоваться только в предложениях SELECT или ORDER BY.', n.line);
     if (C.inAgg || C.inWin) throw err(4109, 'Оконные функции не могут использоваться в контексте другой оконной функции или статистической функции.', n.line);
-    var isAgg = AGG[name] && name !== 'STRING_AGG';
+    if (!C.allowWin) throw err(4108, 'Оконные функции могут использоваться только в предложениях SELECT или ORDER BY.', n.line);
+    var isAgg = AGG[name] && name !== 'STRING_AGG' && !(T.XAGG[name] && !T.XAGG[name].over);
     if (!WINONLY[name] && !isAgg) throw err(4113, 'Функция "' + name.toLowerCase() + '" не является допустимой оконной функцией и не может использоваться с предложением OVER.', n.line);
     if (n.distinct) throw err(10759, 'Использование DISTINCT не допускается с предложением OVER.', n.line);
     var wC = sub(C, { allowWin: false, inWin: true });
     var w = n.over;
-    var desc = { name: name, line: n.line };
-    desc.partition = (w.partition || []).map(function (e) { var c = val(e, wC); return { fn: c.fn, kind: c.type.kind }; });
-    desc.order = (w.order || []).map(function (o) { var c = val(o.expr, wC); return { fn: c.fn, desc: o.desc, kind: c.type.kind }; });
+    var desc = { name: name, line: n.line, skip: !!n.ignoreNulls };
+    desc.partition = (w.partition || []).map(function (e) { var c = val(e, wC); return { fn: c.fn, kind: kOf(c, C, n.line) }; });
+    desc.order = (w.order || []).map(function (o) { var c = val(o.expr, wC); return { fn: c.fn, desc: o.desc, kind: kOf(c, C, n.line) }; });
     var needOrder = { ROW_NUMBER: 1, RANK: 1, DENSE_RANK: 1, NTILE: 1, LAG: 1, LEAD: 1, FIRST_VALUE: 1, LAST_VALUE: 1, PERCENT_RANK: 1, CUME_DIST: 1 };
     var noFrame = { ROW_NUMBER: 1, RANK: 1, DENSE_RANK: 1, NTILE: 1, LAG: 1, LEAD: 1, PERCENT_RANK: 1, CUME_DIST: 1, PERCENTILE_CONT: 1, PERCENTILE_DISC: 1 };
     if (needOrder[name] && !desc.order.length) throw err(4112, 'Функция "' + name.toLowerCase() + '" должна иметь предложение OVER с ORDER BY.', n.line);
@@ -787,7 +853,7 @@
         if (!n.withinGroup || n.withinGroup.length !== 1) throw err(10754, 'Функция "' + name.toLowerCase() + '" должна иметь предложение WITHIN GROUP (ORDER BY ...).', n.line);
         if (desc.order.length) throw err(10755, 'Предложение ORDER BY в OVER недопустимо для функции "' + name.toLowerCase() + '". Сортировка задаётся в WITHIN GROUP.', n.line);
         var wg = val(n.withinGroup[0].expr, wC);
-        desc.wg = { fn: wg.fn, desc: n.withinGroup[0].desc, kind: wg.type.kind, type: wg.type };
+        desc.wg = { fn: wg.fn, desc: n.withinGroup[0].desc, kind: kOf(wg, C, n.line), type: wg.type };
         desc.type = name === 'PERCENTILE_CONT' ? TY.float() : wg.type;
         break;
       default:
@@ -795,12 +861,12 @@
         else {
           if (desc.args.length !== 1) throw err(174, 'Функции ' + name.toLowerCase() + ' требуется 1 аргументов.', n.line);
           desc.type = aggType(name, desc.args[0].type, n.line);
-          desc.argKind = desc.args[0].type.kind;
+          desc.argKind = kOf(desc.args[0], C, n.line, name.toLowerCase());
         }
     }
     var k = C.wins.length;
     C.wins.push(desc);
-    return { type: desc.type, fn: function (ctx) { return ctx.wv ? ctx.wv[k] : null; } };
+    return lab({ type: desc.type, fn: function (ctx) { return ctx.wv ? ctx.wv[k] : null; } }, desc.args.slice(0, 1));
   }
 
   function computeWindows(wins, recs, baseCtx, session) {
@@ -857,6 +923,7 @@
               var off = a.length > 1 ? a[1] : 1;
               if (off === null || off < 0) throw err(8730, 'Значение смещения не может быть отрицательным.', w.line);
               var t = w.name === 'LAG' ? j - off : j + off;
+              if (w.skip && off > 0) for (var left = off, dir = w.name === 'LAG' ? -1 : 1, t = j; left > 0; ) { t += dir; if (t < 0 || t >= m || av[idx[t]][0] !== null) left--; }     // IGNORE NULLS
               if (t >= 0 && t < m) setv(j, av[idx[t]][0]);
               else { c.row = recs[idx[j]]; setv(j, w.defFn ? w.defFn(c) : null); }
             }
@@ -900,6 +967,7 @@
             case 'prec': e = j - eb.n; break;
           }
           if (s < 0) s = 0; if (e > m - 1) e = m - 1;
+          if (w.skip) { if (w.name === 'FIRST_VALUE') while (s < e && av[idx[s]][0] === null) s++; else while (e > s && av[idx[e]][0] === null) e--; }     // IGNORE NULLS
           if (w.name === 'FIRST_VALUE') { setv(j, s <= e ? av[idx[s]][0] : null); continue; }
           if (w.name === 'LAST_VALUE') { setv(j, s <= e ? av[idx[e]][0] : null); continue; }
           if (w.star) { setv(j, Math.max(0, e - s + 1)); continue; }
@@ -959,7 +1027,7 @@
     var P = {
       kind: 'CROSS', L: L, R: R, cols: L.cols.concat(R.cols), run: function (ctx) {
         var lr = P.L.run(ctx), rr = P.R.run(ctx), out = [];
-        if (lr.length * rr.length > MAX_ROWS) throw err(50002, 'Слишком большой промежуточный результат: ' + lr.length + ' × ' + rr.length + ' строк. Похоже на декартово произведение — проверьте условия соединения.');
+        if (lr.length * rr.length > MAX_ROWS) throw stopErr('Слишком большой промежуточный результат: ' + lr.length + ' × ' + rr.length + ' строк. Похоже на декартово произведение — проверьте условия соединения.');
         for (var i = 0; i < lr.length; i++) for (var j = 0; j < rr.length; j++) { out.push(lr[i].concat(rr[j])); if (P.rep) P.rep.pair(i, j); tick(session); }
         if (P.rep) P.rep.done(lr, rr);
         return out;
@@ -982,56 +1050,50 @@
   T._filterPlan = filterPlan;
 
   function compileSource(node, env, parentScope) {
+    var p = source(node, env, parentScope);
+    if (!node.mark) return p;
+    // номер строки служебным столбцом: по нему UPDATE, DELETE и MERGE находят строку таблицы
+    return { cols: p.cols.concat(mkCol(node.mark, TY.int(), node.alias || node.name)), constant: p.constant, table: p.table, run: function (ctx) { var rows = p.run(ctx), ids = rows.ids; return rows.map(function (r, i) { return r.concat(ids ? ids[i] : i); }); } };
+  }
+  function source(node, env, parentScope) {
     var session = env.session;
     switch (node.type) {
       case 'table': {
-        var lname = node.name.toLowerCase();
-        var srcDb = session.db;
-        if (node.parts.length >= 2) {
-          var schema = (node.parts[node.parts.length - 2] || 'dbo').toLowerCase();
-          if (SYS_VIEWS[schema] && node.parts.length <= 3) return sysView(node, schema, session);
-          if (schema !== 'dbo' || node.parts.length > 3) throw err(208, 'Недопустимое имя объекта "' + node.parts.join('.') + '".', node.line);
-          if (node.parts.length === 3 && node.parts[0]) {
-            srcDb = session.dbs[node.parts[0].toLowerCase()];
-            if (!srcDb) {
-              var de = err(208, 'Недопустимое имя объекта "' + node.parts.join('.') + '".', node.line);
-              de.hintText = 'Базы данных «' + node.parts[0] + '» нет. Доступные базы: ' + dbNames(session).join(', ') + '. Подключить другие учебные базы можно в разделе «Базы».';
-              throw de;
-            }
-          }
-        }
-        var alias = (node.alias || node.name);
+        var lname = node.name.toLowerCase(), alias = (node.alias || node.name);
         var cte = node.parts.length === 1 ? lookupCte(env, lname) : null;
         if (cte) {
           if (cte.compiling) throw err(252, 'Обобщенное табличное выражение "' + node.name + '" ссылается само на себя некорректно.', node.line);
-          return { cols: cte.cols.map(function (c) { return mkCol(c.name, c.type, alias); }), run: function (ctx) { return cte.getRows(ctx); } };
+          return { cols: cte.cols.map(function (c) { return mkCol(c.name, c.type, alias, c.cl); }), run: function (ctx) { return cte.getRows(ctx); } };
         }
-        var tbl = lname[0] === '#' ? session.temps[lname] : srcDb.tables[lname];
-        if (!tbl) {
-          var e = err(208, 'Недопустимое имя объекта "' + node.parts.join('.') + '".', node.line);
-          var names = Object.keys(srcDb.tables).map(function (k) { return srcDb.tables[k].name; }).concat(Object.keys(session.temps).map(function (k) { return session.temps[k].name; }));
-          e.suggest = suggest(node.name, names);
-          if (lname[0] !== '#') {
-            var other = Object.keys(session.dbs).filter(function (k) { return session.dbs[k] !== srcDb && session.dbs[k].tables[lname]; }).map(function (k) { return session.dbs[k].name; });
-            if (other.length) e.hintText = 'Таблица ' + node.name + ' есть в базе ' + other.join(', ') + ', а сейчас выбрана база ' + (srcDb.name || '') + '. Переключите базу (USE ' + other[0] + ';) или укажите полное имя: ' + other[0] + '.dbo.' + node.name + '.';
-          }
-          if (node.parts.length === 1 && (lname === 'tables' || lname === 'columns')) e.hintText = 'Служебный список пишут вместе с именем схемы: INFORMATION_SCHEMA.' + lname.toUpperCase() + '.';
-          if (lname[0] === '#') e.hintText = 'Временная таблица существует только в пределах одного запуска. Запустите целиком скрипт, где есть и SELECT ... INTO ' + node.name + ', и чтение из неё.';
-          throw e;
+        var ob = T.findSource(node, session);
+        if (node.sample && (ob.sys || ob.view)) throw err(494, 'Предложение TABLESAMPLE можно использовать только с локальными таблицами.', node.line);
+        if (ob.sys) return sysView(node, ob, session);
+        if (ob.view) {
+          var vp = T.compileView(ob.view, ob.db, session, node);
+          return { cols: vp.cols.map(function (c) { return mkCol(c.name, c.type, alias, c.cl); }), run: function () { return vp.run({ row: [], parent: null }); } };
         }
-        var rows = tbl.rows;
-        return { cols: tbl.columns.map(function (c) { return mkCol(c.name, c.type, alias); }), constant: true, run: function () { return rows; } };
+        var tbl = ob.table, rows = node.asof ? T.temporalRows(node, ob, env, parentScope) : tbl.rows;
+        if (ob.kind === 'base') T.snapshotCheck(session, ob.db, node.line);
+        if (node.hints) checkHints(node, tbl);
+        if (T.onRead) T.onRead(session, ob, node);
+        var cols = tbl.columns.map(function (c) { return tabCol(c.name, c.type, alias); });
+        if (tbl.columns.some(function (c) { return c.hidden; })) cols.forEach(function (c, i) { if (tbl.columns[i].hidden) c.nostar = true; });
+        if (T.guardCols) T.guardCols(session, ob, node, cols);     // права на столбцы и маски
+        if (T.maskRows) rows = T.maskRows(session, ob, rows);      // безопасность строк; rows.ids — номера оставшихся строк
+        if (node.sample) rows = sampleRows(rows, node.sample, session);
+        return { cols: cols, constant: true, table: tbl, run: function () { return rows; } };
       }
       case 'derived': {
         var plan = compileQuery(node.query, env, parentScope, { inner: true, derived: node.alias });
         var names2 = namesFor(plan.cols, node.cols, node.alias, node.line);
         var al = node.alias;
-        return { cols: plan.cols.map(function (c, i) { return mkCol(names2[i], c.type, al); }), run: function (ctx) { return plan.run(ctx); } };
+        return { cols: plan.cols.map(function (c, i) { return mkCol(names2[i], c.type, al, c.cl); }), run: function (ctx) { return plan.run(ctx); } };
       }
       case 'tvf': {
+        if (T.TVF[node.name]) return T.TVF[node.name](node, env, parentScope);
         var sc = parentScope || new Scope([], null);
         var C = { scope: sc, mode: 'row', session: session, env: env, clause: 'FROM', allowWin: false };
-        var args = node.args.map(function (a) { return val(a, C); });
+        var args = node.args.map(function (a) { return a.type === 'default' ? null : val(a, C); });
         var al2 = (node.alias || node.name);
         if (node.name === 'GENERATE_SERIES') {
           if (args.length < 2 || args.length > 3) throw err(174, 'Функции generate_series требуется от 2 до 3 аргументов.', node.line);
@@ -1059,14 +1121,34 @@
             }
           };
         }
-        throw err(208, 'Недопустимое имя объекта "' + node.name + '".', node.line);
+        return T.userTvf(node, args, al2, session);
       }
       case 'join': return joinPlan(node, env, parentScope);
       case 'values': return valuesPlan(node, env, parentScope);
+      case 'rowset': return { cols: node.data.cols.map(function (c, i) { return mkCol(node.cols ? node.cols[i] : c.name, c.type, node.alias, c.cl); }), run: function () { return node.data.rows; } };
+      case 'dmlsrc': throw err(10729, 'Вложенная инструкция INSERT, UPDATE, DELETE или MERGE не разрешена в инструкции SELECT, которая не является непосредственным источником строк для инструкции INSERT.', node.line);
       case 'pivot': return pivotPlan(node, env, parentScope);
       case 'unpivot': return unpivotPlan(node, env, parentScope);
     }
     throw err(102, 'Неправильный синтаксис в предложении FROM.', node.line);
+  }
+
+  // WITH (INDEX(имя)): индекс должен быть у таблицы
+  function checkHints(node, t) {
+    var h = node.hints, list = null;
+    for (var i = 0; i < h.length; i++) if (h[i] === 'INDEX') for (i++; i < h.length && h[i] !== ')'; i++) {
+      if (h[i] === '(' || h[i] === '=' || h[i] === ',') continue; list = list || T.tableIndexes(t);
+      var n = String(h[i]).toLowerCase(), num = /^\d+$/.test(n);
+      if (n === '0' || list.some(function (x) { return num ? x.id === +n : x.name && x.name.toLowerCase() === n; })) continue;
+      var have = list.filter(function (x) { return x.name; }).map(function (x) { return x.name; }), e = num ? err(307, 'Индекс с идентификатором ' + n + ' в таблице "' + node.parts.join('.') + '" (указанный в предложении FROM) не существует.', node.line) : err(308, 'Индекс "' + (h.raw ? h.raw[i] : h[i]) + '" в таблице "' + node.parts.join('.') + '" (указанный в предложении FROM) не существует.', node.line);
+      e.hintText = have.length ? 'Индексы таблицы: ' + have.join(', ') + '.' : 'У таблицы нет индексов.'; throw e;
+    }
+  }
+  // TABLESAMPLE: сервер берёт случайные страницы, поэтому число строк приблизительное. Здесь — первые строки: ответ у всех одинаковый
+  function sampleRows(rows, s, session) {
+    var r = evalStandalone(s.expr, session), v = r.value === null ? null : Number(r.value);
+    if (v === null || !(v >= 0) || (!s.rows && v > 100)) throw err(477, 'Недопустимое число ' + (s.rows ? 'строк' : 'процентов') + ' в предложении TABLESAMPLE.', s.line);
+    var n = s.rows ? Math.trunc(v) : Math.ceil(rows.length * v / 100), out = rows.slice(0, n); if (rows.ids) out.ids = rows.ids.slice(0, n); return out;
   }
 
   /* ---------- VALUES как таблица: (VALUES (1, N'а'), (2, N'б')) AS v(id, name) ---------- */
@@ -1086,7 +1168,7 @@
     var fns = cells.map(function (r) { return r.map(function (c, i) { return T.castTo(c, types[i], C); }); });
     var cache = null;
     return {
-      cols: names.map(function (nm, i) { return mkCol(nm, types[i], node.alias); }), constant: constant, run: function (ctx) {
+      cols: names.map(function (nm, i) { return mkCol(nm, types[i], node.alias, T.collOf(cells.map(function (r) { return r[i]; }))); }), constant: constant, run: function (ctx) {
         if (cache) return cache;
         var out = fns.map(function (r) { return r.map(function (f) { return f(ctx); }); });
         if (constant) cache = out;
@@ -1121,7 +1203,7 @@
     }
     var scope = new Scope(src.cols, null);
     var va = resolveCol(scope, node.arg.parts, node.arg.line), fo = resolveCol(scope, node.col.parts, node.col.line);
-    var type = aggType(node.agg, va.type, node.arg.line), vk = va.type.kind, fk = fo.type.kind;
+    var type = aggType(node.agg, va.type, node.arg.line), vk = T.ckind(va.type), fk = T.ckind(fo.type);
     var skip = {}; skip[va.idx] = skip[fo.idx] = 1;
     var keys = keepCols(src, skip, node), nk = keys.length;
     // значения из списка IN приводим к типу столбца FOR: [2026] → число, [2026-10-01] → дата
@@ -1135,7 +1217,7 @@
         throw ce;
       }
       used[l] = 1;
-      try { v = fk === 'str' ? it.name : convert(it.name, TY.str(128, true), fo.type, { settings: session.settings }); }
+      try { v = fo.type.kind === 'str' ? it.name : convert(it.name, TY.str(128, true), fo.type, { settings: session.settings }); }
       catch (e) {
         var ie = err(473, 'В операторе PIVOT указано неправильное значение "' + it.name + '".', it.line);
         ie.hintText = 'Столбец ' + fo.col.name + ' имеет тип ' + T.typeFull(fo.type) + ', а «' + it.name + '» в этот тип не превращается.';
@@ -1145,13 +1227,13 @@
     });
     var nl = node.list.length;
     return {
-      cols: keys.map(function (i) { return mkCol(src.cols[i].name, src.cols[i].type, node.alias); })
+      cols: keys.map(function (i) { return mkCol(src.cols[i].name, src.cols[i].type, node.alias, src.cols[i].cl); })
         .concat(node.list.map(function (it) { return mkCol(it.name, type, node.alias); })),
       run: function (ctx) {
         var rows = src.run(ctx), map = new Map(), list = [], i, q;
         for (i = 0; i < rows.length; i++) {
           var r = rows[i], key = '';
-          for (q = 0; q < nk; q++) key += T.keyOf(r[keys[q]], src.cols[keys[q]].type.kind) + '\u0001';
+          for (q = 0; q < nk; q++) key += T.keyOf(r[keys[q]], T.ckind(src.cols[keys[q]].type)) + '\u0001';
           var g = map.get(key);
           if (!g) { g = { k: keys.map(function (x) { return r[x]; }), v: node.list.map(function () { return []; }) }; map.set(key, g); list.push(g); }
           var s = slot[T.keyOf(r[fo.idx], fk)];
@@ -1160,7 +1242,7 @@
         }
         if (!nk && !list.length) list.push({ k: [], v: node.list.map(function () { return []; }) });
         // порядок строк — как у GROUP BY: по оставшимся столбцам
-        sortRows(list.map(function (g) { return { g: g, ok: g.k }; }), null, keys.map(function (x) { return { kind: src.cols[x].type.kind }; })).forEach(function (o, n) { list[n] = o.g; });
+        sortRows(list.map(function (g) { return { g: g, ok: g.k }; }), null, keys.map(function (x) { return { kind: T.ckind(src.cols[x].type) }; })).forEach(function (o, n) { list[n] = o.g; });
         return list.map(function (g) {
           var row = g.k.slice();
           for (var n = 0; n < nl; n++) row.push(aggregateValues(node.agg, type, vk, g.v[n]));
@@ -1192,8 +1274,8 @@
       throw e;
     });
     return {
-      cols: keys.map(function (i) { return mkCol(src.cols[i].name, src.cols[i].type, node.alias); })
-        .concat([mkCol(node.value, type, node.alias), mkCol(node.name, TY.str(128, true), node.alias)]),
+      cols: keys.map(function (i) { return mkCol(src.cols[i].name, src.cols[i].type, node.alias, src.cols[i].cl); })
+        .concat([mkCol(node.value, type, node.alias, src.cols[idx[0]].cl), mkCol(node.name, TY.str(128, true), node.alias)]),
       run: function (ctx) {
         var rows = src.run(ctx), out = [];
         for (var i = 0; i < rows.length; i++) {
@@ -1205,71 +1287,19 @@
             out.push(row);
             tick(session);
           }
-          if (out.length > MAX_ROWS) throw err(50002, 'Слишком большой промежуточный результат.');
+          if (out.length > MAX_ROWS) throw stopErr('Слишком большой промежуточный результат.');
         }
         return out;
       }
     };
   }
 
-  /* ---------- служебные представления: INFORMATION_SCHEMA и sys ---------- */
-  var SYS_VIEWS = {
-    information_schema: {
-      tables: ['TABLE_CATALOG', 'TABLE_SCHEMA', 'TABLE_NAME', 'TABLE_TYPE'],
-      columns: ['TABLE_CATALOG', 'TABLE_SCHEMA', 'TABLE_NAME', 'COLUMN_NAME', 'ORDINAL_POSITION', 'IS_NULLABLE', 'DATA_TYPE', 'CHARACTER_MAXIMUM_LENGTH', 'NUMERIC_PRECISION', 'NUMERIC_SCALE']
-    },
-    sys: {
-      tables: ['name', 'object_id', 'schema_id', 'type', 'type_desc'],
-      columns: ['object_id', 'name', 'column_id', 'max_length', 'precision', 'scale', 'is_nullable']
-    }
-  };
-  var SYS_TYPES = {
-    ORDINAL_POSITION: TY.int(), CHARACTER_MAXIMUM_LENGTH: TY.int(), NUMERIC_PRECISION: TY.int('tinyint'), NUMERIC_SCALE: TY.int(), IS_NULLABLE: TY.str(3), TABLE_TYPE: TY.str(10),
-    object_id: TY.int(), schema_id: TY.int(), column_id: TY.int(), max_length: TY.int('smallint'), precision: TY.int('tinyint'), scale: TY.int('tinyint'), is_nullable: TY.bit(), type: TY.str(2)
-  };
-  // Тип столбца так, как он объявлен в схеме базы (движок хранит char как varchar, money — как decimal)
-  function declaredType(c) {
-    var t = c.type, name = c.decl ? String(c.decl).toLowerCase().replace(/\s*\(.*$/, '').trim() : t.kind === 'decimal' ? 'decimal' : T.typeName(t);
-    name = { integer: 'int', dec: 'decimal' }[name] || name;
-    var isDec = t.kind === 'decimal', isInt = t.kind === 'int', wide = t.kind === 'str' && t.n;
-    var prec = isDec ? t.p : isInt ? { tinyint: 3, smallint: 5, int: 10, bigint: 19 }[t.sub || 'int'] : name === 'real' ? 24 : t.kind === 'float' ? 53 : null;
-    var bytes = t.kind === 'str' ? (t.len < 0 ? -1 : t.len * (wide ? 2 : 1)) : isInt ? { tinyint: 1, smallint: 2, int: 4, bigint: 8 }[t.sub || 'int'] : isDec ? (t.p < 10 ? 5 : t.p < 20 ? 9 : t.p < 29 ? 13 : 17) : name === 'real' ? 4 : t.kind === 'date' ? 3 : t.kind === 'time' ? 5 : t.kind === 'bit' ? 1 : t.kind === 'guid' ? 16 : 8;
+  /* ---------- служебные представления: INFORMATION_SCHEMA и sys (описаны в tsql-catalog.js) ---------- */
+  function sysView(node, ob, session) {
+    var cache = null;
     return {
-      name: name, len: t.kind === 'str' ? t.len : null, prec: prec, scale: isDec ? t.s : isInt ? 0 : null, bytes: bytes,
-      sysPrec: prec || { date: 10, datetime: 23, time: 16, bit: 1 }[t.kind] || 0, sysScale: isDec ? t.s : t.kind === 'datetime' ? 3 : t.kind === 'time' ? t.s : 0
-    };
-  }
-  // «Может быть пустым»: в учебной базе это видно по данным — есть ли в столбце NULL (считается один раз)
-  function nullable(tbl, i) {
-    var m = tbl._nul || (tbl._nul = {});
-    if (m[i] === undefined) m[i] = !tbl.rows.length || tbl.rows.some(function (r) { return r[i] === null; });
-    return m[i];
-  }
-  function sysView(node, schema, session) {
-    var db = session.db, view = node.name.toLowerCase(), names = SYS_VIEWS[schema][view], full = node.parts.join('.');
-    if (node.parts.length === 3 && node.parts[0]) db = session.dbs[node.parts[0].toLowerCase()] || (session.db.name && session.db.name.toLowerCase() === node.parts[0].toLowerCase() ? session.db : null);
-    if (!db || !names) {
-      var e = err(208, 'Недопустимое имя объекта "' + full + '".', node.line);
-      e.hintText = !db ? 'Базы данных «' + node.parts[0] + '» нет. Доступные базы: ' + dbNames(session).join(', ') + '.'
-        : 'В учебном движке есть INFORMATION_SCHEMA.TABLES (список таблиц), INFORMATION_SCHEMA.COLUMNS (список столбцов), sys.tables и sys.columns.';
-      throw e;
-    }
-    var cols = names.map(function (n) { return mkCol(n, SYS_TYPES[n] || TY.str(128, true), node.alias || node.name); }), cache = null;
-    return {
-      cols: cols, constant: true, run: function () {
-        if (cache) return cache;
-        var out = [], cat = db.name || 'master', info = schema === 'information_schema';
-        Object.keys(db.tables).forEach(function (k, ti) {
-          var t = db.tables[k], oid = 245575913 + ti * 16000057;
-          if (view === 'tables') { out.push(info ? [cat, 'dbo', t.name, 'BASE TABLE'] : [t.name, oid, 1, 'U ', 'USER_TABLE']); return; }
-          t.columns.forEach(function (c, i) {
-            var d = declaredType(c), nul = nullable(t, i);
-            out.push(info ? [cat, 'dbo', t.name, c.name, i + 1, nul ? 'YES' : 'NO', d.name, d.len, d.prec, d.scale]
-              : [oid, c.name, i + 1, d.bytes, d.sysPrec, d.sysScale, nul ? 1 : 0]);
-          });
-        });
-        return (cache = out);
-      }
+      cols: ob.sys.cols.map(function (c) { return mkCol(c.name, c.type, node.alias || node.name); }), constant: true,
+      run: function () { return cache || (cache = ob.sys.rows(ob.db, session)); }
     };
   }
 
@@ -1319,7 +1349,7 @@
             var rr = Rp.run(c2);
             if (rr.length) for (var j = 0; j < rr.length; j++) { out.push(lr[i].concat(rr[j])); if (PA.rep) PA.rep.pair(i, PA.rep.add(rr[j])); }
             else if (kind === 'OUTERAPPLY') { out.push(lr[i].concat(new Array(rw).fill(null))); if (PA.rep) PA.rep.pair(i, -1); }
-            if (out.length > MAX_ROWS) throw err(50002, 'Слишком большой промежуточный результат.');
+            if (out.length > MAX_ROWS) throw stopErr('Слишком большой промежуточный результат.');
             tick(session);
           }
           if (PA.rep) PA.rep.done(lr, null);
@@ -1340,7 +1370,9 @@
     flattenAnd(node.on, []).forEach(function (cj) {
       cj = stripParen(cj);
       if (cj.type !== 'cmp' || cj.op !== '=') return;
-      var a = stripParen(cj.left), b = stripParen(cj.right);
+      var a = stripParen(cj.left), b = stripParen(cj.right), ck = null;
+      [a, b].forEach(function (x) { if (x.type === 'collate') ck = T.collation(/_default$/i.test(x.name) ? T.dbColl(session) : x.name).kind; });
+      if (a.type === 'collate') a = stripParen(a.expr); if (b.type === 'collate') b = stripParen(b.expr);
       if (a.type !== 'col' || b.type !== 'col') return;
       var ra = tryResolve(oscope, a.parts), rb = tryResolve(oscope, b.parts);
       if (!ra || !rb || ra.depth !== 0 || rb.depth !== 0) return;
@@ -1351,6 +1383,7 @@
       var kl = T.isNum(lt) ? 'num' : lt.kind, kr = T.isNum(rt) ? 'num' : rt.kind;
       if (kl === 'date') kl = 'datetime'; if (kr === 'date') kr = 'datetime';
       if (kl !== kr) return;
+      if (kl === 'str') kl = ck || T.ckind(lt.coll ? lt : rt);
       eqs.push({ li: li, ri: ri, kind: kl === 'num' ? 'int' : kl });
     });
     var PJ = {
@@ -1389,7 +1422,7 @@
             tick(session);
           }
           if (!matched && (kind === 'LEFT' || kind === 'FULL')) { out.push(l.concat(new Array(nr).fill(null))); if (PJ.rep) PJ.rep.pair(i, -1); }
-          if (out.length > MAX_ROWS) throw err(50002, 'Слишком большой промежуточный результат — больше ' + MAX_ROWS + ' строк. Проверьте условия соединения.');
+          if (out.length > MAX_ROWS) throw stopErr('Слишком большой промежуточный результат — больше ' + MAX_ROWS + ' строк. Проверьте условия соединения.');
         }
         if (rmatched) for (var r2 = 0; r2 < rr.length; r2++) if (!rmatched[r2]) { out.push(new Array(nl).fill(null).concat(rr[r2])); if (PJ.rep) PJ.rep.pair(-1, r2); }
         if (PJ.rep) PJ.rep.done(lr, rr);
@@ -1541,7 +1574,7 @@
     }
     var gC = sub(base, { clause: 'GROUP BY' });
     var keyComp = keyExprs.map(function (e) { return val(e, gC); });
-    var keys = keyExprs.map(function (e, i) { return { rk: rkey(e, scope), type: keyComp[i].type }; });
+    var keys = keyExprs.map(function (e, i) { return { rk: rkey(e, scope), type: keyComp[i].type, cl: keyComp[i].cl, kind: kOf(keyComp[i], base, core.line, 'GROUP BY') }; });
     var multiSet = setIdx.length > 1;
     // для наборов группировки ключ может стать NULL — тип не меняется
     var aggs = [], wins = [];
@@ -1554,15 +1587,15 @@
         if (!core.from) throw err(263, 'При использовании "SELECT *" необходимо указать таблицы.', it.line);
         var any = false;
         src.cols.forEach(function (c, i) {
-          if (q && c.alias !== q) return;
-          any = true;
+          if ((q && c.alias !== q) || c.lname.charCodeAt(0) === 0 || c.nostar) return;   // служебный столбец с номером строки не показываем
+          any = true; if (c.guard) c.guard(it.line);
           if (grouped) {
             var rk = '@0:' + i, ki = -1;
             for (var z = 0; z < keys.length; z++) if (keys[z].rk === rk) ki = z;
             if (ki < 0) throw err(8120, 'Столбец "' + c.adisp + '.' + c.name + '" недопустим в списке выбора, поскольку он не содержится ни в агрегатной функции, ни в предложении GROUP BY.', it.line);
-            items.push({ name: c.name, type: c.type, fn: function (ctx) { return ctx.row.keys[ki]; }, rk: rk });
+            items.push({ name: c.name, type: c.type, cl: c.cl, fn: function (ctx) { return ctx.row.keys[ki]; }, rk: rk });
           } else {
-            items.push({ name: c.name, type: c.type, fn: function (ctx) { return ctx.row[i]; }, rk: '@0:' + i });
+            items.push({ name: c.name, type: c.type, cl: c.cl, fn: function (ctx) { return ctx.row[i]; }, rk: '@0:' + i });
           }
         });
         if (q && !any) throw err(4104, 'Не удалось привязать составной идентификатор "' + it.qualifier + '".', it.line);
@@ -1571,15 +1604,24 @@
       if (it.type === 'assign') {
         var vn = it.name.toLowerCase();
         if (!session.vars[vn]) throw err(137, 'Необходимо объявить скалярную переменную "' + it.name + '".', it.line);
-        var ac = val(it.expr, M);
+        var ac = val(it.expr, M); if (ac.type.mask) ac = T.maskValue(ac);
         assigns.push({ v: vn, c: ac });
         return;
       }
+      if (it.expr.type === 'identfn' && core.into) { // номера проставит SELECT INTO, когда строки готовы
+        var idt = it.expr; if (idt.dtype.kind !== 'int' && !(idt.dtype.kind === 'decimal' && idt.dtype.s === 0)) throw err(2749, 'Столбец идентификаторов "' + (it.alias || '') + '" должен иметь тип данных int, bigint, smallint, tinyint, decimal или numeric с масштабом 0 и не может быть зашифрован или допускать значения NULL.', it.line);
+        items.push({ name: it.alias, type: idt.dtype, ident: { seed: idt.seed, inc: idt.inc }, fn: function () { return null; }, rk: rkey(idt, scope), alias: it.alias }); return;
+      }
+      var m0 = maskSeen; maskSeen = false;
       var cc = val(it.expr, M);
-      items.push({ name: it.alias || defaultName(it.expr), type: cc.type.kind === 'null' ? TY.int() : cc.type, nul: cc.type.kind === 'null', fn: cc.fn, rk: rkey(it.expr, scope), alias: it.alias });
+      if (cc.cl && cc.cl.bad) { var ce = err(451, 'Не удалось разрешить конфликт параметров сортировки "' + cc.cl.bad[1] + '" и "' + cc.cl.bad[0] + '" для столбца ' + (items.length + 1) + ' в инструкции SELECT.', it.line); ce.hintText = 'Склеиваются столбцы с разными правилами сравнения. Добавьте к одному из них COLLATE DATABASE_DEFAULT.'; throw ce; }
+      if (maskSeen && !/^(COUNT|COUNT_BIG|ROW_NUMBER|RANK|DENSE_RANK|NTILE)$/.test(it.expr.name)) cc.type = T.maskType(cc.type);   // формула с замаскированным столбцом маскируется вся
+      maskSeen = m0 || maskSeen;
+      items.push({ name: it.alias || defaultName(it.expr), type: cc.type.kind === 'null' ? TY.int() : cc.cl ? T.withColl(cc.type, cc.cl) : cc.type, cl: cc.cl, nul: cc.type.kind === 'null', fn: cc.fn, rk: rkey(it.expr, scope), alias: it.alias, json: cc.json });
     });
     if (assigns.length && items.length) throw err(141, 'Инструкция SELECT, присваивающая значение переменной, не должна объединяться с операциями извлечения данных.', core.line);
 
+    items.forEach(function (it) { it.kind = it.type.kind === 'str' ? kOf(it, base) : it.type.kind; });     // вид значений: с учётом правил сравнения строк
     var havingFn = core.having ? cond(core.having, sub(M, { clause: 'HAVING', allowWin: false })).fn : null;
 
     // ORDER BY
@@ -1587,12 +1629,17 @@
     if (orderBy) {
       var oC = sub(M, { clause: 'ORDER BY' });
       orderSpecs = orderBy.map(function (o, oi) {
-        var e = stripParen(o.expr);
+        var e = stripParen(o.expr), ck = null;
+        if (e.type === 'collate') { // ORDER BY Имя COLLATE …: имя может быть и псевдонимом из SELECT
+          var e0 = stripParen(e.expr);
+          if (e0.type === 'col' && e0.parts.length === 1 && items.some(function (it) { return it.name && it.name.toLowerCase() === e0.parts[0].toLowerCase(); })) { ck = T.collation(/_default$/i.test(e.name) ? T.dbColl(session) : e.name, e.line).kind; e = e0; }
+        }
         if (e.type === 'lit') {
           if (e.ltype.kind === 'int') {
             var ord = e.value;
+            if (assigns.length && ord >= 1 && ord <= assigns.length) return { proj: -1, fn: assigns[ord - 1].c.fn, desc: o.desc, kind: kOf(assigns[ord - 1].c, base) };
             if (ord < 1 || ord > items.length) throw err(108, 'Порядковый номер ' + ord + ' в предложении ORDER BY выходит за пределы числа элементов в списке выбора.', o.expr.line);
-            return { proj: ord - 1, desc: o.desc, kind: items[ord - 1].type.kind };
+            return { proj: ord - 1, desc: o.desc, kind: items[ord - 1].kind };
           }
           throw err(408, 'Обнаружено константное выражение в списке ORDER BY, позиция ' + (oi + 1) + '.', o.expr.line);
         }
@@ -1602,16 +1649,17 @@
           if (hits.length) {
             var rks = {}; hits.forEach(function (h) { rks[items[h].rk] = 1; });
             if (Object.keys(rks).length > 1) throw err(209, 'Неоднозначное имя столбца "' + e.parts[0] + '".', o.expr.line);
-            return { proj: hits[0], desc: o.desc, kind: items[hits[0]].type.kind };
+            return { proj: hits[0], desc: o.desc, kind: ck && items[hits[0]].type.kind === 'str' ? ck : items[hits[0]].kind };
           }
         }
         var rk = rkey(o.expr, scope);
-        for (var i = 0; i < items.length; i++) if (items[i].rk === rk) return { proj: i, desc: o.desc, kind: items[i].type.kind };
+        for (var i = 0; i < items.length; i++) if (items[i].rk === rk) return { proj: i, desc: o.desc, kind: items[i].kind };
         if (core.distinct) throw err(145, 'Элементы ORDER BY должны находиться в списке выбора, если указан оператор SELECT DISTINCT.', o.expr.line);
         var c = val(o.expr, oC);
-        return { proj: -1, fn: c.fn, desc: o.desc, kind: c.type.kind };
+        return { proj: -1, fn: c.fn, desc: o.desc, kind: kOf(c, base, o.expr.line) };
       });
     }
+    T.checkCols(items, orderSpecs, core, keys);
     // TOP / OFFSET
     var top = null;
     if (core.top) {
@@ -1627,7 +1675,8 @@
       offFn = val(qo.offset, oc2).fn;
       fetchFn = qo.fetch ? val(qo.fetch, oc2).fn : null;
     }
-    var outCols = items.map(function (it) { return it.nul ? { name: it.name, type: it.type, nul: true } : { name: it.name, type: it.type }; });
+    var outCols = items.map(function (it) { var c = { name: it.name, type: it.type }; if (it.nul) c.nul = true; if (it.cl) c.cl = it.cl; if (it.ident) c.ident = it.ident; return c; });
+    outCols.items = items; outCols.from = src.cols;     // из какой таблицы столбец — для FOR JSON AUTO и FOR XML AUTO
     var traceable = !!opts.traceTop;
 
     function colTitles() { return titles(src.cols); }
@@ -1646,7 +1695,29 @@
       return out;
     }
 
-    return {
+    function topRows(out) {
+      var tv = top.fn({ row: [], parent: null });
+      if (tv === null || tv < 0) throw err(1060, 'Количество строк в предложении TOP должно быть положительным целым числом.', core.line);
+      var n = top.percent ? Math.ceil(out.length * Math.min(100, tv) / 100) : Math.floor(tv);
+      var cut = out.slice(0, n);
+      if (top.ties && n > 0 && n < out.length) {
+        var last = out[n - 1].ok;
+        for (var t = n; t < out.length; t++) {
+          var same = orderSpecs.every(function (s, q) { var x = last[q], y = out[t].ok[q]; if (x === null && y === null) return true; if (x === null || y === null) return false; return T.cmpVal(x, y, s.kind) === 0; });
+          if (same) cut.push(out[t]); else break;
+        }
+      }
+      return cut;
+    }
+    function pageRows(out) {
+      var off = offFn({ row: [], parent: null }), fe = fetchFn ? fetchFn({ row: [], parent: null }) : null;
+      if (off === null || off < 0) throw err(10742, 'Смещение, указанное в предложении OFFSET, не может быть отрицательным.', core.line);
+      if (fe !== null && fe < 1) throw err(10744, 'Количество строк в предложении FETCH должно быть больше нуля.', core.line);
+      return out.slice(off, fe === null ? undefined : off + fe);
+    }
+    function cutRows(l) { if (top) l = topRows(l); return offFn ? pageRows(l) : l; }
+
+    var plan = {
       cols: outCols, assigns: assigns, into: core.into, isCore: true,
       run: function (ctx, trace) {
         var doTrace = traceable && trace;
@@ -1680,7 +1751,7 @@
             var map = new Map(), list = [];
             for (var r2 = 0; r2 < rows.length; r2++) {
               var key = '';
-              for (var s = 0; s < set.length; s++) key += T.keyOf(kvals[r2][set[s]], keys[set[s]].type.kind) + '\u0001';
+              for (var s = 0; s < set.length; s++) key += T.keyOf(kvals[r2][set[s]], keys[set[s]].kind) + '\u0001';
               var g = map.get(key);
               if (!g) {
                 g = { __group: true, keys: new Array(nk).fill(null), grouping: new Array(nk).fill(1), rows: [], first: rows[r2] };
@@ -1701,7 +1772,7 @@
                 if (A.grouping[q] !== B.grouping[q]) return A.grouping[q] - B.grouping[q];
                 if (A.grouping[q]) continue;
                 var x = A.keys[q], y = B.keys[q], c;
-                if (x === null && y === null) c = 0; else if (x === null) c = -1; else if (y === null) c = 1; else c = T.cmpVal(x, y, keys[q].type.kind);
+                if (x === null && y === null) c = 0; else if (x === null) c = -1; else if (y === null) c = 1; else c = T.cmpVal(x, y, keys[q].kind);
                 if (c) return c;
               }
               return a - b;
@@ -1733,8 +1804,13 @@
         var wv = wins.length ? computeWindows(wins, recs, ctx, session) : null;
         // присваивание переменным
         if (assigns.length) {
-          for (var a = 0; a < recs.length; a++) {
-            rc.row = recs[a]; rc.wv = wv ? wv[a] : null;
+          // порядок строк — как в ORDER BY, TOP и OFFSET тоже действуют: в переменной остаётся значение последней строки
+          var ao = recs.map(function (x, i) { return { x: x, wv: wv ? wv[i] : null }; });
+          if (orderSpecs) { ao.forEach(function (o) { rc.row = o.x; rc.wv = o.wv; o.ok = orderSpecs.map(function (s) { return s.fn(rc); }); }); ao = sortRows(ao, null, orderSpecs); }
+          ao = T.limitRows(session, cutRows(ao));
+          plan.assigned = ao.length;
+          for (var a = 0; a < ao.length; a++) {
+            rc.row = ao[a].x; rc.wv = ao[a].wv;
             assigns.forEach(function (as) { var v = as.c.fn(rc); var vr = session.vars[as.v]; vr.value = v === null ? null : convert(v, as.c.type.kind === 'null' ? vr.type : as.c.type, vr.type, { settings: session.settings }); });
           }
           return [];
@@ -1752,7 +1828,7 @@
         if (doTrace) trace.push({ stage: 'SELECT', cols: outCols.map(function (c) { return c.name || NONAME; }), rows: out.slice(0, 200).map(function (o) { return o.v.map(function (v, i) { return T.display(v, outCols[i].type); }); }), total: out.length , ids: out.map(stIds), row: outRow(out) });
         if (core.distinct) {
           var seen = new Set(), d = [];
-          out.forEach(function (o) { var k = o.v.map(function (v, i) { return T.keyOf(v, outCols[i].type.kind); }).join('\u0001'); if (!seen.has(k)) { seen.add(k); d.push(o); } });
+          out.forEach(function (o) { var k = o.v.map(function (v, i) { return T.keyOf(v, items[i].kind); }).join('\u0001'); if (!seen.has(k)) { seen.add(k); d.push(o); } });
           if (doTrace) trace.push({ stage: 'DISTINCT', cols: outCols.map(function (c) { return c.name || NONAME; }), rows: d.slice(0, 200).map(function (o) { return o.v.map(function (v, i) { return T.display(v, outCols[i].type); }); }), total: d.length, removed: out.length - d.length , ids: d.map(stIds), row: outRow(d) });
           out = d;
         }
@@ -1761,31 +1837,19 @@
           if (doTrace) trace.push({ stage: 'ORDER BY', cols: outCols.map(function (c) { return c.name || NONAME; }), rows: out.slice(0, 200).map(function (o) { return o.v.map(function (v, i) { return T.display(v, outCols[i].type); }); }), total: out.length , ids: out.map(stIds), row: outRow(out) });
         }
         if (top) {
-          var tv = top.fn({ row: [], parent: null });
-          if (tv === null || tv < 0) throw err(1060, 'Количество строк в предложении TOP должно быть положительным целым числом.', core.line);
-          var n = top.percent ? Math.ceil(out.length * Math.min(100, tv) / 100) : Math.floor(tv);
-          var cut = out.slice(0, n);
-          if (top.ties && n > 0 && n < out.length) {
-            var last = out[n - 1].ok;
-            for (var t = n; t < out.length; t++) {
-              var same = orderSpecs.every(function (s, q) { var x = last[q], y = out[t].ok[q]; if (x === null && y === null) return true; if (x === null || y === null) return false; return T.cmpVal(x, y, s.kind) === 0; });
-              if (same) cut.push(out[t]); else break;
-            }
-          }
+          var cut = topRows(out);
           if (doTrace) trace.push({ stage: 'TOP', cols: outCols.map(function (c) { return c.name || NONAME; }), rows: cut.slice(0, 200).map(function (o) { return o.v.map(function (v, i) { return T.display(v, outCols[i].type); }); }), total: cut.length, removed: out.length - cut.length , ids: cut.map(stIds), row: outRow(cut) });
           out = cut;
         }
         if (offFn) {
-          var off = offFn({ row: [], parent: null }), fe = fetchFn ? fetchFn({ row: [], parent: null }) : null;
-          if (off === null || off < 0) throw err(10742, 'Смещение, указанное в предложении OFFSET, не может быть отрицательным.', core.line);
-          if (fe !== null && fe < 1) throw err(10744, 'Количество строк в предложении FETCH должно быть больше нуля.', core.line);
           var before2 = out.length;
-          out = out.slice(off, fe === null ? undefined : off + fe);
+          out = pageRows(out);
           if (doTrace) trace.push({ stage: 'OFFSET / FETCH', cols: outCols.map(function (c) { return c.name || NONAME; }), rows: out.slice(0, 200).map(function (o) { return o.v.map(function (v, i) { return T.display(v, outCols[i].type); }); }), total: out.length, removed: before2 - out.length , ids: out.map(stIds), row: outRow(out) });
         }
         return out.map(function (o) { return o.v; });
       }
     };
+    return plan;
   }
 
   /* ================= Запрос целиком (CTE, UNION, ORDER BY) ================= */
@@ -1816,7 +1880,7 @@
       var plan = compileQuery(c.query, env, parentScope, { inner: true, cte: c.name });
       cte.compiling = false;
       var names = namesFor(plan.cols, c.cols, c.name, c.line);
-      cte.cols = plan.cols.map(function (col, i) { return { name: names[i], type: col.type }; });
+      cte.cols = plan.cols.map(function (col, i) { return { name: names[i], type: col.type, cl: col.cl }; });
       var cache = null;
       cte.getRows = function (ctx) { return cache || (cache = plan.run(ctx)); };
       return;
@@ -1840,7 +1904,7 @@
     for (var i = 1; i < anchors.length; i++) anchorNode = { type: 'setop', op: anchors[i].op, left: anchorNode, right: anchors[i].node };
     var anchorPlan = compileSetBody(anchorNode, env, parentScope, { inner: true });
     var names2 = namesFor(anchorPlan.cols, c.cols, c.name, c.line);
-    cte.cols = anchorPlan.cols.map(function (col, i) { return { name: names2[i], type: col.type }; });
+    cte.cols = anchorPlan.cols.map(function (col, i) { return { name: names2[i], type: col.type, cl: col.cl }; });
     var work = { rows: [] };
     var iterating = false, cache2 = null;
     env.ctes[lname] = cte;
@@ -1896,25 +1960,32 @@
     }
     var session = env.session;
     // Константа NULL в списке выбора типа не имеет: SELECT 'a' UNION ALL SELECT NULL — допустимо (тип берётся у второй части)
-    var bothNull = [];
+    var bothNull = [], labels = [];
     var types = L.cols.map(function (c, i) {
       var r = R.cols[i], lt = c.nul ? TY.nul() : c.type, rt = r.nul ? TY.nul() : r.type;
       var t = T.strongerType(lt, rt);
       if (!T.implicitOk(lt, t) || !T.implicitOk(rt, t)) throw err(206, 'Конфликт типов операндов: ' + T.typeName(c.type) + ' несовместим с ' + T.typeName(r.type));
+      if (node.op !== 'UNION ALL' && T.xkinds[t.kind] && T.xkinds[t.kind].noCompare) throw err(5335, 'Тип данных ' + T.typeName(t) + ' нельзя использовать как операнд операторов UNION, INTERSECT или EXCEPT, так как его значения нельзя сравнивать.', node.right.line || node.left.line);
       bothNull[i] = t.kind === 'null';
+      if (t.kind === 'str') {
+        var cl = T.collOf([{ type: lt, cl: c.cl }, { type: rt, cl: r.cl }], node.line); labels[i] = cl;
+        if (cl && cl.bad) throw node.op !== 'UNION ALL' ? T.collErr(cl.bad, node.op, node.right.line || node.left.line) : err(451, 'Не удалось разрешить конфликт параметров сортировки "' + cl.bad[1] + '" и "' + cl.bad[0] + '" в операторе UNION ALL для столбца ' + (i + 1) + ' в инструкции SELECT.', node.right.line || node.left.line);
+        return cl ? T.withColl(t, cl) : t;
+      }
       return t.kind === 'null' ? TY.int() : t;
     });
-    var cols = L.cols.map(function (c, i) { return bothNull[i] ? { name: c.name, type: types[i], nul: true } : { name: c.name, type: types[i] }; });
+    var cols = L.cols.map(function (c, i) { var o = { name: c.name, type: types[i] }; if (bothNull[i]) o.nul = true; if (labels[i]) o.cl = labels[i]; return o; }), kinds = cols.map(function (c) { return kOf(c, { session: session }); });
     function convRows(rows, srcCols) {
-      var need = srcCols.some(function (c, i) { return !c.nul && c.type.kind !== types[i].kind && !(T.isNum(c.type) && T.isNum(types[i])) && c.type.kind !== 'null'; });
+      var narrow = srcCols.map(function (c, i) { return c.type.kind === 'str' && types[i].kind === 'str' && c.type.n && !types[i].n; });
+      var need = srcCols.some(function (c, i) { return narrow[i] || !c.nul && c.type.kind !== types[i].kind && !(T.isNum(c.type) && T.isNum(types[i])) && c.type.kind !== 'null'; });
       if (!need) return rows;
-      return rows.map(function (r) { return r.map(function (v, i) { if (v === null) return null; var from = srcCols[i].type; if (from.kind === types[i].kind || (T.isNum(from) && T.isNum(types[i]))) return v; return convert(v, from, types[i], { settings: session.settings }); }); });
+      return rows.map(function (r) { return r.map(function (v, i) { if (v === null) return null; var from = srcCols[i].type; if ((from.kind === types[i].kind && !narrow[i]) || (T.isNum(from) && T.isNum(types[i]))) return v; return convert(v, from, types[i], { settings: session.settings }); }); });
     }
     var op = node.op;
     return {
       cols: cols, run: function (ctx) {
         var lr = convRows(L.run(ctx), L.cols), rr = convRows(R.run(ctx), R.cols);
-        var keyOfRow = function (r) { return r.map(function (v, i) { return T.keyOf(v, types[i].kind); }).join('\u0001'); };
+        var keyOfRow = function (r) { return r.map(function (v, i) { return T.keyOf(v, kinds[i]); }).join('\u0001'); };
         if (op === 'UNION ALL') return lr.concat(rr);
         var seen = new Set(), out = [];
         if (op === 'UNION') {
@@ -1930,6 +2001,7 @@
 
   function compileQuery(q, env, parentScope, opts) {
     opts = opts || {};
+    if (q.forJson || q.forXml) return T.forClause(q, env, parentScope, opts);
     var env2 = env;
     if (q.with) {
       env2 = new Env(env);
@@ -1946,14 +2018,15 @@
     if (!q.orderBy) return plan;
     // ORDER BY для UNION / INTERSECT / EXCEPT
     var specs = q.orderBy.map(function (o) {
-      var e2 = stripParen(o.expr);
+      var e2 = stripParen(o.expr), ck = null, uC = { session: env.session };
+      if (e2.type === 'collate') { ck = T.collation(/_default$/i.test(e2.name) ? T.dbColl(env.session) : e2.name, e2.line).kind; e2 = stripParen(e2.expr); }
       if (e2.type === 'lit' && e2.ltype.kind === 'int') {
         if (e2.value < 1 || e2.value > plan.cols.length) throw err(108, 'Порядковый номер ' + e2.value + ' в предложении ORDER BY выходит за пределы числа элементов в списке выбора.', o.expr.line);
-        return { i: e2.value - 1, desc: o.desc, kind: plan.cols[e2.value - 1].type.kind };
+        return { i: e2.value - 1, desc: o.desc, kind: kOf(plan.cols[e2.value - 1], uC) };
       }
       if (e2.type === 'col') {
         var ln = e2.parts[e2.parts.length - 1].toLowerCase();
-        for (var i = 0; i < plan.cols.length; i++) if (plan.cols[i].name && plan.cols[i].name.toLowerCase() === ln) return { i: i, desc: o.desc, kind: plan.cols[i].type.kind };
+        for (var i = 0; i < plan.cols.length; i++) if (plan.cols[i].name && plan.cols[i].name.toLowerCase() === ln) return { i: i, desc: o.desc, kind: ck && plan.cols[i].type.kind === 'str' ? ck : kOf(plan.cols[i], uC) };
       }
       throw err(104, 'Элементы ORDER BY должны находиться в списке выбора, если инструкция содержит оператор UNION, INTERSECT или EXCEPT.', o.expr.line);
     });
@@ -1970,6 +2043,9 @@
   }
   T._compileQuery = compileQuery;
 
+  // Внутренние функции для расширений движка (tsql-json.js)
+  T._j = { lab: lab, comparer: comparer, kOf: kOf, BOOL: BOOL, val: val, cond: cond, coerce: coerce, sub: sub, tick: tick, Scope: Scope, mkCol: mkCol, namesFor: namesFor, compileQuery: compileQuery, stripParen: stripParen };
+
   /* ================= Выполнение пакета ================= */
   function localNow() {
     var d = new Date();
@@ -1984,118 +2060,18 @@
     if (opts.dbs) Object.keys(opts.dbs).forEach(function (k) { dbs[k.toLowerCase()] = opts.dbs[k]; });
     if (db && db.name && !dbs[db.name.toLowerCase()]) dbs[db.name.toLowerCase()] = db;
     return {
-      db: db, dbs: dbs, vars: {}, temps: {}, rowcount: 0, ticks: 0,
+      db: db, dbs: dbs, vars: {}, temps: {}, rowcount: 0, ticks: 0, write: !!opts.write,
       settings: { language: 'us_english', datefirst: 7, dateformat: 'mdy' },
       now: now, nowUtc: now - 6 * 3600000, deadline: 0
     };
   };
 
-  function evalStandalone(expr, session) {
+  function evalStandalone(expr, session, clause) {
     var env = new Env(null, session);
-    var C = { scope: new Scope([], null), mode: 'row', session: session, env: env, clause: 'SET', allowWin: false };
+    var C = { scope: new Scope([], null), mode: 'row', session: session, env: env, clause: clause || 'SET', allowWin: false };
     var c = val(expr, C);
     return { type: c.type, value: c.fn({ row: [], parent: null }) };
   }
-
-  T.execute = function (sql, db, opts) {
-    opts = opts || {};
-    var t0 = Date.now();
-    var res = { results: [], messages: [], error: null, trace: null, timeMs: 0 };
-    var session = opts.session || T.newSession(db, opts);
-    session.deadline = Date.now() + (opts.timeoutMs || 8000);
-    session.ticks = 0;
-    var stmts;
-    try { stmts = T.parse(sql); }
-    catch (e) { res.error = wrapErr(e); res.timeMs = Date.now() - t0; return res; }
-    if (!stmts.length) { res.messages.push('Нет инструкций для выполнения.'); return res; }
-    for (var i = 0; i < stmts.length; i++) {
-      var st = stmts[i];
-      try {
-        if (st.type === 'select') {
-          var env = new Env(null, session);
-          // пошагово показывается один SELECT пакета: первый или тот, номер которого задан в traceAt (с нуля)
-          var isTrace = opts.trace && stmts.filter(function (s) { return s.type === 'select'; })[opts.traceAt || 0] === st;
-          var plan = compileQuery(st.query, env, null, { stmt: st, traceTop: isTrace });
-          var trace = isTrace ? [] : null;
-          var rows = plan.run({ row: [], parent: null }, trace);
-          if (trace) res.trace = trace;
-          session.rowcount = rows.length;
-          if (plan.assigns && plan.assigns.length) continue;
-          if (plan.into) {
-            var tl = plan.into.toLowerCase();
-            if (session.temps[tl]) throw err(2714, 'В базе данных уже существует объект с именем "' + plan.into + '".', st.line);
-            var seen = {};
-            plan.cols.forEach(function (c, ci) {
-              if (!c.name) throw err(1038, 'Имя объекта или столбца пропущено или пусто. Для инструкций SELECT INTO убедитесь, что у каждого столбца есть имя (столбец ' + (ci + 1) + ').', st.line);
-              if (seen[c.name.toLowerCase()]) throw err(2705, 'Имена столбцов в каждой таблице должны быть уникальными. Имя столбца "' + c.name + '" в таблице "' + plan.into + '" указано более одного раза.', st.line);
-              seen[c.name.toLowerCase()] = 1;
-            });
-            session.temps[tl] = { name: plan.into, columns: plan.cols.map(function (c) { return { name: c.name, type: c.type }; }), rows: rows };
-            res.messages.push('(затронуто строк: ' + rows.length + ')');
-            continue;
-          }
-          var types = plan.cols.map(function (c) { return c.type; });
-          res.results.push({
-            columns: plan.cols.map(function (c) { return c.name || NONAME; }),
-            types: types.map(T.typeFull),
-            kinds: types.map(function (t) { return t.kind; }),
-            rows: rows.map(function (r) { return r.map(function (v, j) { return T.display(v, types[j]); }); }),
-            raw: rows,
-            ordered: !!(st.query.orderBy)
-          });
-          res.messages.push('(затронуто строк: ' + rows.length + ')');
-        } else if (st.type === 'declare') {
-          st.vars.forEach(function (v) {
-            var ln = v.name.toLowerCase();
-            if (session.vars[ln]) throw err(134, 'Имя переменной "' + v.name + '" уже объявлено. Имена переменных должны быть уникальными в пределах пакета запросов.', v.line);
-            var value = null;
-            if (v.init) { var r = evalStandalone(v.init, session); value = r.value === null ? null : convert(r.value, r.type.kind === 'null' ? v.dtype : r.type, v.dtype, { settings: session.settings }); }
-            session.vars[ln] = { type: v.dtype, value: value, name: v.name };
-          });
-        } else if (st.type === 'set') {
-          var ln2 = st.name.toLowerCase();
-          if (!session.vars[ln2]) throw err(137, 'Необходимо объявить скалярную переменную "' + st.name + '".', st.line);
-          var r2 = evalStandalone(st.expr, session), vt = session.vars[ln2].type;
-          session.vars[ln2].value = r2.value === null ? null : convert(r2.value, r2.type.kind === 'null' ? vt : r2.type, vt, { settings: session.settings });
-        } else if (st.type === 'setopt') {
-          if (st.opt === 'LANGUAGE') {
-            var lv = st.value.toLowerCase();
-            if (lv === 'russian' || lv === 'русский') { session.settings.language = 'russian'; session.settings.datefirst = 1; session.settings.dateformat = 'dmy'; res.messages.push('Параметр языка изменен на Русский.'); }
-            else if (lv === 'us_english' || lv === 'english') { session.settings.language = 'us_english'; session.settings.datefirst = 7; session.settings.dateformat = 'mdy'; res.messages.push('Changed language setting to us_english.'); }
-            else throw err(2737, '"' + st.value + '" не является официальным названием языка. В учебном движке доступны: Russian, us_english.', st.line);
-          } else if (st.opt === 'DATEFIRST') {
-            if (st.value < 1 || st.value > 7) throw err(1005, 'Значение DATEFIRST должно быть от 1 до 7.', st.line);
-            session.settings.datefirst = st.value;
-          } else if (st.opt === 'DATEFORMAT') {
-            if (['mdy', 'dmy', 'ymd', 'ydm', 'myd', 'dym'].indexOf(st.value) < 0) throw err(1005, 'Недопустимый параметр DATEFORMAT.', st.line);
-            session.settings.dateformat = st.value;
-          }
-        } else if (st.type === 'use') {
-          var udb = session.dbs[st.name.toLowerCase()];
-          if (!udb) {
-            var ue = err(911, 'База данных "' + st.name + '" не существует. Проверьте правильность имени.', st.line);
-            ue.hintText = 'Доступные базы: ' + dbNames(session).join(', ') + '. Другие учебные базы подключаются в разделе «Базы».';
-            throw ue;
-          }
-          session.db = udb;
-          res.useDb = udb.name;
-        } else if (st.type === 'drop') {
-          st.names.forEach(function (n) {
-            var l = n.toLowerCase();
-            if (!session.temps[l]) { if (st.ifExists) return; throw err(3701, 'Не удалось удалить таблицу "' + n + '", так как она не существует или отсутствует разрешение.', st.line); }
-            delete session.temps[l];
-          });
-        }
-      } catch (e) {
-        res.error = wrapErr(e);
-        break;
-      }
-    }
-    if (!res.error && !res.results.length && !res.messages.length) res.messages.push('Команды выполнены успешно.');
-    res.timeMs = Date.now() - t0;
-    res.session = session;
-    return res;
-  };
 
   function wrapErr(e) {
     if (e instanceof T.SqlError) return e;
@@ -2105,12 +2081,37 @@
     return w;
   }
 
+  // Внутренности для tsql-script.js (изменение данных, процедуры, управление ходом)
+  T._x = {
+    Scope: Scope, mkCol: mkCol, tabCol: tabCol, kOf: kOf, val: val, cond: cond, Env: Env, sub: sub, tick: tick, suggest: suggest, compileSource: compileSource, compileFromList: compileFromList,
+    compileQuery: compileQuery, applyPushdown: applyPushdown, defineCte: defineCte, evalStandalone: evalStandalone, wrapErr: wrapErr, dbNames: dbNames, sortRows: sortRows, NONAME: NONAME, namesFor: namesFor,
+    tryResolve: tryResolve, flattenAnd: flattenAnd, stripParen: stripParen, lookupCte: lookupCte
+  };
+
   /* ================= Подсказки к ошибкам для новичков ================= */
   T.explain = function (e) {
     if (!e) return '';
     if (e.hintText) return e.hintText;
     var s = e.suggest && e.suggest.length ? ' Может быть, вы имели в виду: ' + e.suggest.join(', ') + '?' : '';
+    if (e.user) return 'Эту ошибку вызвал сам скрипт командой ' + (e.batch ? 'THROW' : 'RAISERROR') + ' — так задумал автор кода.';
     switch (e.number) {
+      case 111: return 'Перед этой командой нужна отдельная строка GO: объект с телом (VIEW, PROCEDURE, FUNCTION, TRIGGER) создают в своём пакете.';
+      case 173: return 'После имени столбца нужен тип данных: Name nvarchar(50).';
+      case 257: return 'Сам SQL Server такое преобразование не делает. Напишите его явно: CAST(значение AS тип).';
+      case 264: return 'Один и тот же столбец указан дважды.';
+      case 266: return 'Процедура открыла транзакцию и не закрыла её (или закрыла чужую). Число BEGIN TRANSACTION и COMMIT внутри должно совпадать.';
+      case 443: return 'Функция не может менять данные и выполнять команды с побочным действием. Для этого есть процедуры.';
+      case 547: return 'Сработало правило базы: внешний ключ или CHECK. Прочитайте в сообщении имя ограничения и таблицу.';
+      case 1205: return 'Два сеанса ждали друг друга, и сервер отменил один из них. Обычно помогает повтор транзакции и одинаковый порядок обращения к таблицам.';
+      case 1505: return 'Уникальный индекс нельзя построить, пока в столбце есть повторы.';
+      case 2627: case 2601: return 'Такое значение уже есть, а столбец хранит только уникальные.';
+      case 2705: return 'У двух столбцов одинаковое имя.';
+      case 2714: return 'Объект с таким именем уже есть. Возьмите другое имя, удалите старый (DROP … IF EXISTS) или используйте CREATE OR ALTER.';
+      case 3701: return 'Удалять нечего: объекта нет. DROP … IF EXISTS не даёт ошибку в таком случае.';
+      case 3728: return 'Ограничения с таким именем у таблицы нет. Имена видны в sys.objects и в sp_helpconstraint.';
+      case 3930: case 3998: return 'После серьёзной ошибки транзакцию можно только откатить. В CATCH проверьте XACT_STATE() и выполните ROLLBACK.';
+      case 4928: case 271: return 'Вычисляемый столбец сервер считает сам. Меняйте столбцы, из которых он складывается.';
+      case 8102: return 'Номер IDENTITY после вставки не меняют. Если он действительно нужен другой — удалите строку и вставьте заново с SET IDENTITY_INSERT.';
       case 207: return 'Такого столбца нет в таблицах, указанных во FROM.' + s + ' Проверьте опечатки и откройте «Схему базы». Псевдоним из SELECT нельзя использовать в WHERE — он появляется позже.';
       case 208: return 'Таблица с таким именем не найдена.' + s + ' Список таблиц — в разделе «Схема базы».';
       case 209: return 'Столбец с таким именем есть в нескольких таблицах запроса. Укажите, из какой таблицы его брать: c.ClientID вместо ClientID.';
@@ -2142,10 +2143,17 @@
       case 530: return 'Рекурсия выполнила больше шагов, чем разрешено. Проверьте условие остановки или добавьте OPTION (MAXRECURSION N).';
       case 240: return 'Типы столбцов в якорной и рекурсивной части CTE должны совпадать полностью, включая длину строк. Используйте CAST в обеих частях.';
       case 4145: return 'Ожидается условие (например, Amount > 0), а указано просто значение.';
+      case 220: case 244: case 248: return 'Число не помещается в этот тип: tinyint — от 0 до 255, smallint — до 32 767, int — до 2 147 483 647. Возьмите тип побольше.';
+      case 8115: return 'Результат не помещается в тип. SUM по int — это int: приведите столбец к bigint или decimal до сложения.';
+      case 235: return 'Деньги пишут цифрами: 1500.50. Для проверки «грязного» текста есть TRY_CAST(… AS money).';
+      case 8116: return 'Функция не работает со значением такого типа. Приведите его сами: CAST(LoanID AS varchar(10)).';
+      case 4109: return 'Считайте по шагам: первое окно — в CTE, второе или агрегат — во внешнем запросе.';
+      case 4127: return 'Одни NULL не дают понять тип результата. Приведите хотя бы один: CAST(NULL AS int).';
+      case 289: return 'Такой даты не бывает: проверьте месяц (1–12) и день. Дату с последним числом месяца даёт EOMONTH.';
+      case 177: return 'IDENTITY(тип, начало, шаг) в запросе нужна только вместе с INTO. Пронумеровать строки обычного запроса — ROW_NUMBER() OVER (ORDER BY …).';
       case 1062: return 'Для TOP ... WITH TIES обязательно нужен ORDER BY — по нему определяются «ничьи».';
       case 4112: return 'Ранжирующим функциям и LAG/LEAD нужно знать порядок строк: укажите ORDER BY внутри OVER (...).';
       case 10753: return 'Это оконная функция — ей нужно OVER (...), например ROW_NUMBER() OVER (ORDER BY Amount DESC).';
-      case 50000: return 'В курсе изучаем только чтение данных (SELECT). Аналитику для отчётов не требуется изменять данные.';
       default: return s ? s.trim() : '';
     }
   };

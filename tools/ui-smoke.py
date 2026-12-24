@@ -3,29 +3,46 @@
 Нужны: Python 3.9+, `pip install playwright` и `python -m playwright install chromium`.
     python3 tools/ui-smoke.py            # режим сайта (http) и из папки (file://)
     python3 tools/ui-smoke.py --show     # то же, с видимым окном браузера
+    python3 tools/ui-smoke.py tracks docs   # только эти сценарии (имена — в списке SCENARIOS внизу файла)
 
 Проверяет: стартовую страницу, хранение в браузере, вход, решение задачи тренажёра,
 загрузку учебных баз из schemas/index.js, песочницу с USE, таблицу результата (общий компонент),
 схему на canvas, фильтр тренажёра по командам, сохранение после перезагрузки,
+направления и опрос, справочник, изменение данных в песочнице и задачах,
 подсказки и экскурсии (каждый шаг находит свой элемент — на компьютере и на телефоне)
 и отсутствие ошибок в консоли.
 """
-import asyncio, os, subprocess, sys, tempfile, time, pathlib
+import asyncio, os, re, subprocess, sys, tempfile, time, pathlib
 from playwright.async_api import async_playwright
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SHOW = '--show' in sys.argv
+ONLY = [a for a in sys.argv[1:] if not a.startswith('-')]
 PORT = 8765
+
+# Ошибки консоли. Необязательных файлов («?» в js/files.js) может не быть — браузер пишет об этом, но для курса это не ошибка
+def console(pg, tag, errors):
+    def on(m):
+        if m.type != 'error': return
+        src = (m.location or {}).get('url', '').split('?')[0]
+        if 'Failed to load resource' in m.text and any(src.endswith(f) for f in OPTIONAL): return
+        errors.append(f'{tag}: {m.text}')
+    pg.on('pageerror', lambda e: errors.append(f'{tag}: {e}')); pg.on('console', on)
+OPTIONAL = [f'tsql-{n}.js' for n in re.findall(r"'\?(\w+)'", (ROOT / 'js/engine/files.js').read_text(encoding='utf8'))]
+# После создания учётной записи открывается опрос — пропускаем его
+async def skip_survey(pg):
+    b = pg.locator('[data-guide=survey-skip]')
+    if await b.count(): await b.click(); await pg.wait_for_timeout(300)
 
 async def scenario(browser, url, tag, errors):
     ctx = await browser.new_context(viewport={'width': 1300, 'height': 900})
     pg = await ctx.new_page()
-    pg.on('pageerror', lambda e: errors.append(f'{tag}: {e}'))
-    pg.on('console', lambda m: m.type == 'error' and errors.append(f'{tag}: {m.text}'))
+    console(pg, tag, errors)
     await pg.goto(url); await pg.wait_for_timeout(800)
     await pg.get_by_text('Хранить в браузере', exact=True).click(); await pg.wait_for_timeout(400)
     await pg.fill('input[placeholder^="Фамилия и имя"]', 'Тестов Тест'); await pg.get_by_text('Создать и начать').click()
     await pg.wait_for_timeout(1500)
+    await skip_survey(pg)
     packs = await pg.evaluate("Packs.all().map(p => p.id)")
     assert {'bank', 'shop', 'sewing', 'cargo'} <= set(packs), f'{tag}: не все базы загружены: {packs}'
     await pg.goto(url + '#/t/t1-01'); await pg.wait_for_timeout(500)
@@ -102,8 +119,7 @@ async def scenario(browser, url, tag, errors):
 async def guide(browser, url, tag, errors, phone):
     ctx = await browser.new_context(**({'viewport': {'width': 390, 'height': 800}, 'is_mobile': True, 'has_touch': True} if phone else {'viewport': {'width': 1440, 'height': 900}}))
     pg = await ctx.new_page()
-    pg.on('pageerror', lambda e: errors.append(f'{tag}: {e}'))
-    pg.on('console', lambda m: m.type == 'error' and errors.append(f'{tag}: {m.text}'))
+    console(pg, tag, errors)
     await pg.goto(url); await pg.wait_for_timeout(900)
     await pg.locator('.start-help').click(); await pg.wait_for_timeout(300)
     assert await pg.locator('.modal .help-about').count() == 1, f'{tag}: на странице входа не открылось окно «О курсе»'
@@ -111,6 +127,7 @@ async def guide(browser, url, tag, errors, phone):
     await pg.get_by_text('Хранить в браузере').click(); await pg.wait_for_timeout(300)
     await pg.fill('input[placeholder^="Фамилия и имя"]', 'Проверка Подсказок')
     await pg.get_by_text('Создать и начать').click(); await pg.wait_for_timeout(1300)
+    await skip_survey(pg)
     # первое знакомство: предложение на главной и точка на кнопке «?»
     assert await pg.locator('.guide-offer').count() == 1, f'{tag}: нет предложения экскурсии при первом входе'
     assert await pg.evaluate('Guide.isNew()'), f'{tag}: кнопка «?» не отмечена на новой странице'
@@ -129,7 +146,7 @@ async def guide(browser, url, tag, errors, phone):
     lesson = await pg.evaluate("""(() => { for (const x of App.allLessons()) { const k = x.l.steps.findIndex(s => s.t === 'example'); if (k >= 0) return App.lessonHref(x.m, x.i, k); } return null; })()""")
     module = await pg.evaluate("(() => { const m = App.modules().find(m => m.homework && m.homework.length); return m ? App.modHref(m) : null; })()")
     pages = [('intro', '#/home'), ('module', module), ('lesson', lesson), ('task', '#/t/' + task), ('trainer', '#/trainer'), ('games', '#/games'), ('gamemod', '#/games/m01'), ('play', '#/play/round/m01'), ('sandbox', '#/sandbox'),
-             ('schema', '#/schema'), ('packs', '#/packs'), ('profile', '#/profile'), ('cheat', '#/cheat'), ('ach', '#/ach')]
+             ('schema', '#/schema'), ('packs', '#/packs'), ('exam', '#/exam'), ('profile', '#/profile'), ('docs', '#/docs'), ('doc', '#/docs/select'), ('cheat', '#/cheat'), ('ach', '#/ach'), ('survey', '#/survey'), ('tracks', '#/survey/pick')]
     total = 0
     for tid, href in pages:
         assert href, f'{tag}: для экскурсии «{tid}» не нашлось страницы'
@@ -180,13 +197,14 @@ COURSE_PART = "JSON.stringify([App.user.lessons, App.user.items, App.user.module
 async def games(browser, url, tag, errors, phone):
     ctx = await browser.new_context(**({'viewport': {'width': 360, 'height': 740}, 'is_mobile': True, 'has_touch': True} if phone else {'viewport': {'width': 1300, 'height': 860}}))
     pg = await ctx.new_page()
-    pg.on('pageerror', lambda e: errors.append(f'{tag}: {e}'))
-    pg.on('console', lambda m: m.type == 'error' and errors.append(f'{tag}: {m.text}'))
+    console(pg, tag, errors)
     await pg.goto(url); await pg.wait_for_timeout(900)
     await pg.get_by_text('Хранить в браузере', exact=True).click(); await pg.wait_for_timeout(300)
     await pg.fill('input[placeholder^="Фамилия и имя"]', 'Проверка Игр')
     await pg.get_by_text('Создать и начать').click(); await pg.wait_for_timeout(1200)
+    await skip_survey(pg)
     await pg.evaluate("App.setPref('bg', 'off')")
+    await pg.evaluate("Tracks.set('master')")   # направление «всё»: на пути — игры всех модулей
     await pg.evaluate("App.afterProgress()")   # курс сам заводит пустые записи уроков при первом действии — это не игры
     before = await pg.evaluate(COURSE_PART)
     over = "document.documentElement.scrollWidth - innerWidth"
@@ -269,9 +287,10 @@ async def old_progress(browser, url, tag, errors):
     await pg.get_by_text('Хранить в браузере', exact=True).click(); await pg.wait_for_timeout(300)
     await pg.fill('input[placeholder^="Фамилия и имя"]', 'Давний Ученик')
     await pg.get_by_text('Создать и начать').click(); await pg.wait_for_timeout(1200)
+    await skip_survey(pg)
     await pg.evaluate("""(() => { const u = App.user, m = App.module('m01');
       m.lessons.forEach(l => { App.lessonItems(l).forEach(id => { u.items[id] = { ok: true, tries: 2, at: '2026-11-01T00:00:00Z', sql: 'SELECT 1' }; }); u.lessons[l.id] = { visited: true, finished: true, done: true, at: '2026-11-01T00:00:00Z', step: 3 }; });
-      (m.homework || []).forEach(t => { u.items[t.id] = { ok: true, tries: 1 }; }); u.modulesDone.m01 = '2026-11-01T00:00:00Z'; u.xp = 777; delete u.games; App.save(); })()""")
+      (m.homework || []).forEach(t => { u.items[t.id] = { ok: true, tries: 1 }; }); u.modulesDone.m01 = '2026-11-01T00:00:00Z'; u.xp = 777; delete u.games; delete u.track; App.save(); })()""")
     before = await pg.evaluate(COURSE_PART); await pg.wait_for_timeout(400)
     await pg.reload(); await pg.wait_for_timeout(1200)
     await pg.locator('.continue-btn').click(); await pg.wait_for_timeout(900)
@@ -298,6 +317,7 @@ async def pwa(browser, url, tag, errors):
     await pg.get_by_text('Хранить в браузере', exact=True).click(); await pg.wait_for_timeout(300)
     await pg.fill('input[placeholder^="Фамилия и имя"]', 'Без Сети')
     await pg.get_by_text('Создать и начать').click(); await pg.wait_for_timeout(1000)
+    await skip_survey(pg)
     await pg.evaluate("App.user.xp = 55; App.save()")
     await ctx.set_offline(True); await pg.reload(); await pg.wait_for_timeout(1300)
     await pg.locator('.continue-btn').click(); await pg.wait_for_timeout(700)
@@ -327,6 +347,7 @@ async def scenes(browser, url, tag, errors, phone):
     await pg.get_by_text('Хранить в браузере', exact=True).click(); await pg.wait_for_timeout(300)
     await pg.fill('input[placeholder^="Фамилия и имя"]', 'Анимации Проверка')
     await pg.get_by_text('Создать и начать').click(); await pg.wait_for_timeout(700)
+    await skip_survey(pg)
     await pg.evaluate("App.user.lessons['m03l1'] = { visited: true, step: 0 }; App.afterProgress(); App.save()")
     before = await pg.evaluate(COURSE_PART)
     # живой показ: вопрос с выбором строк, вопрос с вариантами, показ подряд, клавиатура
@@ -369,6 +390,7 @@ async def study(browser, url, tag, errors, phone):
     await pg.get_by_text('Хранить в браузере', exact=True).click(); await pg.wait_for_timeout(300)
     await pg.fill('input[placeholder^="Фамилия и имя"]', 'Учёба Проверка')
     await pg.get_by_text('Создать и начать').click(); await pg.wait_for_timeout(700)
+    await skip_survey(pg)
     # неверный ответ: расхождение и показ запроса в движении
     await go('#/t/t1-01'); await pg.locator('.task textarea').first.fill("SELECT BranchName, Address FROM Branches")
     await pg.locator('[data-guide=check]').click(); await pg.get_by_text('Где расхождение').click()
@@ -432,26 +454,216 @@ async def study(browser, url, tag, errors, phone):
     u = await pg.evaluate('decodeURIComponent(window.__u)'); assert 't1-01' in u and 'Опечатка' in u and 'Учёба' not in u, f'{tag}: текст сообщения: {u}'
     print(f'  {tag}: запрос в движении, расхождение, повторение, экзамен, сертификат, поиск, сводка и сообщение работают; прогресс уроков не тронут'); await ctx.close()
 
+# Направления: новый ученик проходит опрос, у прежнего (без поля track) всё как раньше, смена направления не трогает прогресс.
+# Модулей разработчика и администратора может ещё не быть — тогда вместо них подставляются крошечные заглушки (только на время проверки)
+STUBS = """() => { let n = 0; for (const [id, part] of [['m16', 'dev'], ['m17', 'dev'], ['m28', 'dba']]) { if (COURSE.moduleById(id)) continue; n++;
+  COURSE.addModule({ id, num: +id.slice(1), part, title: 'Заглушка ' + id, short: 'проверка', lessons: [{ id: id + 'l1', title: 'Урок', steps: [{ t: 'text', html: '<p>Текст</p>' }], training: [{ t: 'quiz', id: id + 'q1', q: '?', options: ['да', 'нет'], answer: 0, explain: 'да' }] }], homework: [] });
+  COURSE.addBank(id, { games: { cards: [['A', 'а', 'а'], ['B', 'б', 'б']], words: [], tasks: [] }, trainer: [{ id: 't' + id.slice(1) + '-stub', level: 1, title: 'Заглушка ' + id, text: '<p>Текст</p>', solution: 'SELECT 1 AS n;' }], exam: [1, 2, 3].map(i => ({ id: 'ex-' + id + '-stub' + i, pts: 1, title: 'Задача ' + i, text: '<p>Выведите ' + i + '</p>', solution: 'SELECT ' + i + ' AS n;', explain: '-' })) }); } return n; }"""
+NOT_TRACK = "JSON.stringify([App.user.items, App.user.lessons, App.user.modulesDone, App.user.xp, App.user.ach, App.user.exam, App.user.repeat, App.user.games])"
+# План запроса, совет об индексе, виджеты про индексы, планы, блокировки и секции
+async def plan(browser, url, tag, errors, phone):
+    size = {'viewport': {'width': 390, 'height': 844}, 'is_mobile': True, 'has_touch': True} if phone else {'viewport': {'width': 1300, 'height': 900}}
+    ctx = await browser.new_context(**size, reduced_motion='reduce'); pg = await ctx.new_page(); console(pg, tag, errors)
+    fits = "document.documentElement.scrollWidth <= innerWidth + 1"
+    await pg.goto(url); await pg.wait_for_timeout(900)
+    await pg.get_by_text('Хранить в браузере', exact=True).click(); await pg.wait_for_timeout(300)
+    await pg.fill('input[placeholder^="Фамилия и имя"]', 'План Проверка'); await pg.get_by_text('Создать и начать').click(); await pg.wait_for_timeout(900); await skip_survey(pg)
+    await pg.evaluate("App.go('#/sandbox/bank')"); await pg.wait_for_timeout(500); ta = pg.locator('textarea.ed-ta').first
+    async def run(): await pg.locator('.task-btns .btn.primary').first.click(); await pg.wait_for_timeout(500); await pg.locator('[data-guide=plan]').click(); await pg.wait_for_timeout(300)
+    reads = "+document.querySelector('.pv-stat b').textContent"
+    await ta.fill('SELECT TransDate, Amount FROM Transactions WHERE AccountID = 1001'); await run()
+    before = await pg.evaluate(reads); assert before > 100 and 'Clustered Index Scan' in await pg.inner_text('.pv-tree') and await pg.evaluate(fits), f'{tag}: план просмотра: {before}'
+    await pg.locator('.pv-card').first.click(); assert 'читает всю таблицу' in await pg.inner_text('.pv-det'), f'{tag}: пояснение оператора'
+    await pg.locator('.pv-miss').get_by_text('Проверить', exact=True).click(); assert 'Index Seek' in await pg.inner_text('.pv-after'), f'{tag}: план с индексом'
+    await pg.locator('.pv-miss').get_by_text('Вставить', exact=True).click(); assert (await ta.input_value()).startswith('CREATE NONCLUSTERED INDEX'), f'{tag}: индекс не вставлен в редактор'
+    await run(); after = await pg.evaluate(reads); assert after < 5 and not await pg.locator('.pv-miss').count(), f'{tag}: план после индекса: {after}'
+    for name, opts in (('indexViz', {'mode': 'scan'}), ('planCompare', {'a': {'sql': 'SELECT * FROM Clients WHERE ClientID + 1 = 6'}, 'b': {'sql': 'SELECT * FROM Clients WHERE ClientID = 5'}}), ('twoSessions', {}), ('partitionViz', {})):
+        await pg.evaluate("([n, o]) => { const v = document.querySelector('#view'); v.innerHTML = '<div class=\"page\"></div>'; v.firstChild.appendChild(Widgets.render(n, o)); }", [name, opts]); await pg.wait_for_timeout(200)
+        assert await pg.locator('.page > .widget').count() == 1 and not await pg.locator('.widget .err-box').count() and await pg.evaluate(fits), f'{tag}: виджет {name}'
+        if name == 'twoSessions': # каждый сценарий — до конца
+            for i in range(await pg.locator('.w-two .chips .chip').count()):
+                await pg.locator('.w-two .chips .chip').nth(i).click(); await pg.locator('.w-two').get_by_text('До конца', exact=True).click(); assert await pg.locator('.ts-step').count() > 2 and await pg.evaluate(fits), f'{tag}: сценарий {i}'
+    await ctx.close(); print(f'{tag}: чтений {before} → {after}, виджеты работают')
+
+async def tracks(browser, url, tag, errors, phone):
+    size = {'viewport': {'width': 390, 'height': 844}, 'is_mobile': True, 'has_touch': True} if phone else {'viewport': {'width': 1300, 'height': 900}}
+    ctx = await browser.new_context(**size); pg = await ctx.new_page(); console(pg, tag, errors)
+    fits = "document.documentElement.scrollWidth <= innerWidth + 1"
+    async def go(h): await pg.evaluate('h => App.go(h)', h); await pg.wait_for_timeout(250); assert await pg.evaluate(fits), f'{tag}: {h} шире экрана'
+    async def cards(): return await pg.evaluate("[...document.querySelectorAll('.mod-grid .mod-card:not(.set) .mod-num')].filter(e => !e.closest('.other-mods')).map(e => +e.textContent)")
+    await pg.goto(url); await pg.wait_for_timeout(900); await pg.evaluate(STUBS)
+    base = list(range(1, 16))
+    # --- новый ученик: опрос → разработчик
+    await pg.get_by_text('Хранить в браузере', exact=True).click(); await pg.wait_for_timeout(300)
+    await pg.fill('input[placeholder^="Фамилия и имя"]', 'Новичок Проверка'); await pg.get_by_text('Создать и начать').click(); await pg.wait_for_timeout(900)
+    assert await pg.evaluate('location.hash') == '#/survey' and await pg.locator('.sv-opt').count() == 5, f'{tag}: новый ученик не попал на опрос'
+    await pg.locator('.sv-opt[data-v=build]').click(); assert 'Вопрос 2 из 3' in await pg.locator('.sv-n').inner_text(), f'{tag}: второй вопрос'
+    await pg.get_by_text('Назад', exact=True).click(); assert await pg.locator('.sv-opt.on[data-v=build]').count() == 1, f'{tag}: после «Назад» ответ потерян'
+    await pg.locator('.sv-opt[data-v=build]').click(); await pg.locator('.sv-opt[data-v=basic]').click(); await pg.locator('.sv-opt[data-v="20"]').click(); await pg.wait_for_timeout(200)
+    assert 'Разработчик баз данных' in await pg.locator('.sv-res h1').inner_text() and await pg.locator('.sv-can li').count() >= 3 and await pg.evaluate(fits), f'{tag}: результат опроса'
+    # посмотреть другое направление и вернуться к совету
+    await pg.locator('.tr-card[data-track=dba]').click(); assert 'Администратор' in await pg.locator('.sv-res h1').inner_text(), f'{tag}: ручной выбор'
+    await pg.locator('.tr-card[data-track=dev]').click(); await pg.locator('[data-guide=survey-start]').click(); await pg.wait_for_timeout(300)
+    tr = await pg.evaluate('App.user.track'); assert tr['id'] == 'dev' and tr['goal'] == 'build' and tr['level'] == 'basic' and tr['min'] == 20 and tr['start'] == 'm04' and '#/l/m04/1' in await pg.evaluate('location.hash'), f'{tag}: направление не записано: {tr}'
+    await go('#/home'); want = await pg.evaluate("COURSE.trackById('dev').modules.filter(id => COURSE.moduleById(id)).map(id => +id.slice(1))")
+    assert await cards() == want and 13 not in want and 16 in want, f'{tag}: модули на главной: {await cards()}'
+    assert await pg.locator('.part-h').count() == 2 and 'модуль 4' in await pg.locator('[data-guide=continue]').inner_text() and not await pg.locator('.track-offer, .ver-new').count(), f'{tag}: главная разработчика'
+    await pg.locator('.other-mods > summary').click(); await pg.wait_for_timeout(100); assert await pg.locator('.other-mods .mod-card').count() == await pg.evaluate('COURSE.modules.length') - len(want), f'{tag}: «Другие модули»'
+    await go('#/exam'); assert await pg.locator('.ex-kind.on').get_attribute('href') == '#/exam/dev' and await pg.locator('.ex-kind').count() == 3, f'{tag}: разработчику предложен не его экзамен'
+    await go('#/trainer'); assert await pg.locator('.part-seg .seg-btn').count() == 3 and await pg.evaluate("App.trainerTasks().every(t => !t.m || COURSE.trackById('dev').modules.includes(t.m))"), f'{tag}: тренажёр разработчика'
+    await go('#/games'); assert await pg.locator('.g-path').first.locator('.g-node').count() == await pg.evaluate('App.trackModules().filter(m => GAMES.modules[m.id]).length'), f'{tag}: игры разработчика'
+    for h in ('#/anim', '#/team', '#/ach', '#/profile'): await go(h)
+    assert 'Разработчик' in await pg.locator('[data-guide=prof-track]').inner_text(), f'{tag}: направления нет в профиле'
+    # экзамен разработчика: сдан, попытка помечена видом
+    await go('#/exam/dev'); await pg.locator('[data-guide=exam-start]').click(); await pg.locator('.modal .btn.primary').click(); await pg.wait_for_timeout(400)
+    await pg.evaluate("() => { const c = App.user.exam.cur; c.ids.forEach(id => { c.sql[id] = COURSE.exams.dev.tasks.find(t => t.id === id).solution; }); Study.finish(); App.go('#/exam/1'); }"); await pg.wait_for_timeout(300)
+    ex = await pg.evaluate("({ kind: App.user.exam.list[0].kind, pass: App.user.exam.list[0].pass, any: !!Study.best(App.user, 'analyst'), kinds: Study.stats().kinds, master: Study.master() })")
+    assert ex == {'kind': 'dev', 'pass': True, 'any': False, 'kinds': {'analyst': False, 'dev': True, 'dba': False}, 'master': None}, f'{tag}: экзамен разработчика: {ex}'
+    # --- прежний ученик: поля track нет
+    await pg.evaluate("""(() => { const u = App.user, at = '2026-11-01T00:00:00Z'; delete u.track; delete u.exam; u.settings.trainerPart = null; const mods = COURSE.trackById('analyst').modules.map(App.module);
+      mods.slice(0, 8).forEach(m => { m.lessons.forEach(l => { App.lessonItems(l).forEach(id => { u.items[id] = { ok: true, tries: 2, at, sql: 'SELECT 1' }; }); u.lessons[l.id] = { visited: true, finished: true, done: true, at, step: 0 }; }); (m.homework || []).forEach(t => { u.items[t.id] = { ok: true, tries: 1, at }; }); u.modulesDone[m.id] = at; });
+      u.xp = 4321; u.exam = { list: [{ at, sec: 60, pts: 30, max: 39, pct: 77, pass: true, ids: [], ok: {}, sql: {} }], xp: 200 }; App.checkAchievements(); App.save(); })()"""); await pg.wait_for_timeout(500)
+    before = await pg.evaluate(NOT_TRACK)
+    await pg.reload(); await pg.wait_for_timeout(900); await pg.evaluate(STUBS); await pg.evaluate('App.packsReady = Packs.load()'); await pg.wait_for_timeout(500)
+    await pg.locator('.continue-btn').click(); await pg.wait_for_timeout(700); await go('#/home')
+    st = await pg.evaluate("({ track: App.user.track === undefined, id: App.track().id, all: App.achStats().modulesAll, done: App.achStats().modulesDone, hw: App.achStats().hwAll, tr: App.trainerTasks().length })")
+    old = await pg.evaluate("({ hw: COURSE.modules.filter(m => m.num <= 14).reduce((s, m) => s + m.homework.length, 0), tr: COURSE.trainer.tasks.filter(t => !t.m).length })")
+    assert st == {'track': True, 'id': 'analyst', 'all': 14, 'done': 8, 'hw': old['hw'], 'tr': old['tr']}, f'{tag}: у прежнего ученика изменился счёт: {st}, {old}'
+    assert await cards() == base and not await pg.locator('.part-h, .hero-track').count(), f'{tag}: прежний ученик видит другие модули: {await cards()}'
+    assert await pg.evaluate(NOT_TRACK) == before, f'{tag}: прогресс прежнего ученика изменился после обновления'
+    assert await pg.locator('.track-offer').count() == 1, f'{tag}: нет предложения выбрать направление'
+    await pg.locator('.track-offer button').click(); await go('#/trainer'); assert not await pg.locator('.part-seg').count(), f'{tag}: у аналитика лишний фильтр по частям'
+    await go('#/exam'); assert await pg.locator('.ex-kind.on').get_attribute('href') == '#/exam/analyst', f'{tag}: аналитику предложен чужой экзамен'
+    await go('#/home'); assert not await pg.locator('.track-offer').count(), f'{tag}: предложение закрыто, но появилось снова'
+    # --- смена направления: меняется список модулей, а не прогресс
+    seen = {}
+    for t in ('dba', 'master', 'dev', 'analyst'):
+        await go('#/survey/pick'); assert await pg.locator('.tr-card').count() == 4, f'{tag}: на странице выбора не четыре направления'
+        await pg.locator(f'.tr-card[data-track={t}]').click(); await pg.wait_for_timeout(300); seen[t] = await cards()
+        assert await pg.evaluate('App.user.track.id') == t and await pg.evaluate(fits) and await pg.locator('.err-box').count() == 0, f'{tag}: направление {t}'
+        now = await pg.evaluate("([App.user.items, App.user.lessons, App.user.modulesDone, App.user.xp].map(x => JSON.stringify(x)).join())")
+        was = await pg.evaluate("b => { const x = JSON.parse(b); return [x[0], x[1], x[2], x[3]].map(y => JSON.stringify(y)).join(); }", before)
+        assert now == was, f'{tag}: направление {t} изменило прогресс'
+    assert seen['analyst'] == base and 28 in seen['dba'] and 7 not in seen['dba'] and len(seen['master']) == await pg.evaluate('COURSE.modules.length'), f'{tag}: состав направлений: {seen}'
+    print(f'  {tag}: опрос → разработчик ({len(want)} модулей), свой экзамен; у прежнего ученика 15 модулей и тот же прогресс; смена направления ничего не потеряла'); await ctx.close()
+
+# Справочник: разделы, поиск, отбор, статья с запуском примера, ссылка из окна ошибки, шпаргалка, общий поиск
+async def docs(browser, url, tag, errors, phone):
+    size = {'viewport': {'width': 390, 'height': 844}, 'is_mobile': True, 'has_touch': True} if phone else {'viewport': {'width': 1300, 'height': 900}}
+    ctx = await browser.new_context(**size); pg = await ctx.new_page(); console(pg, tag, errors)
+    fits = "document.documentElement.scrollWidth <= innerWidth + 1"
+    async def go(h): await pg.evaluate('h => App.go(h)', h); await pg.wait_for_timeout(250); assert await pg.evaluate(fits), f'{tag}: {h} шире экрана'
+    await pg.goto(url); await pg.wait_for_timeout(900)
+    await pg.get_by_text('Хранить в браузере', exact=True).click(); await pg.wait_for_timeout(300)
+    await pg.fill('input[placeholder^="Фамилия и имя"]', 'Справочник Проверка'); await pg.get_by_text('Создать и начать').click(); await pg.wait_for_timeout(800)
+    await skip_survey(pg)
+    await go('#/docs'); n = await pg.evaluate('DOCS.cats.filter(c => DOCS.inCat(c.id).length).length')
+    assert await pg.locator('.doc-cat').count() == n > 0, f'{tag}: разделы справочника'
+    await pg.locator('.doc-cat').first.click(); await pg.wait_for_timeout(150); assert await pg.locator('.doc-row').count() == await pg.evaluate("DOCS.inCat(DOCS.cats.find(c => DOCS.inCat(c.id).length).id).length"), f'{tag}: статьи раздела'
+    await pg.locator('.docs-roles .cmd-reset').click(); await pg.wait_for_timeout(100)
+    for q, want in (('посчитать', 'COUNT'), ('547', 'Ошибка 547'), ('внешний ключ', None)):
+        await pg.fill('.docs-inp', q); await pg.wait_for_timeout(250); t = await pg.locator('.doc-row b').all_inner_texts()
+        assert t and (not want or want in t[:3]), f'{tag}: поиск «{q}»: {t[:5]}'
+    await pg.fill('.docs-inp', 'абракадабра'); await pg.wait_for_timeout(250); assert await pg.locator('.doc-row').count() == 0 and 'Ничего' in await pg.locator('.docs').inner_text(), f'{tag}: пустой поиск'
+    await pg.fill('.docs-inp', 'count'); await pg.wait_for_timeout(250); await pg.keyboard.press('Enter'); await pg.wait_for_timeout(300); assert await pg.evaluate('location.hash') == '#/docs/count', f'{tag}: Enter не открыл статью'
+    # каждая статья открывается и помещается; примеры первой выполняются
+    ids = await pg.evaluate('DOCS.list.map(d => d.id)')
+    for i in ids:
+        await pg.evaluate('h => App.go(h)', '#/docs/' + i); await pg.wait_for_timeout(25)
+        assert await pg.evaluate(fits) and await pg.locator('.doc h1').count() == 1 and await pg.locator('.err-box').count() == 0, f'{tag}: статья {i}'
+        bad = await pg.evaluate("[...document.querySelectorAll('.doc a[target=_blank]')].filter(a => !/noopener/.test(a.rel)).length"); assert not bad, f'{tag}: {i}: внешняя ссылка без noopener'
+    await go('#/docs/case'); await pg.locator('.doc-ex .btn.primary').first.click(); await pg.wait_for_timeout(300); assert await pg.locator('.doc-ex').first.locator('.dg').count() >= 1, f'{tag}: пример не выполнился'
+    # окно ошибки ведёт к статье, если она есть
+    err = await pg.evaluate("Grid.errorBox({ number: 547, message: 'x' }).querySelector('a.err-doc') !== null && Grid.errorBox({ number: 1, message: 'x' }).querySelector('a.err-doc') === null"); assert err, f'{tag}: ссылка из окна ошибки'
+    await go('#/cheat'); assert await pg.locator('.cheat').count() == await pg.evaluate('CHEAT.length') and await pg.locator('.docs-tabs .chip.on').inner_text() == 'Шпаргалка', f'{tag}: шпаргалка'
+    f = await pg.evaluate("Study.find('внешний ключ').some(x => x.type === 'Справочник' && x.href === '#/docs/err-547')"); assert f, f'{tag}: общий поиск не нашёл статью'
+    await go('#/docs/net-takoy'); assert await pg.evaluate('location.hash') == '#/docs', f'{tag}: неизвестная статья'
+    print(f'  {tag}: разделов {n}, статей {len(ids)}; поиск, отбор, запуск примера, ссылка из ошибки и шпаргалка работают'); await ctx.close()
+
+# Изменение данных: песочница на копии базы, журнал, «Вернуть исходные данные», задача с write.
+async def changes(browser, url, tag, errors, phone):
+    size = {'viewport': {'width': 390, 'height': 844}, 'is_mobile': True, 'has_touch': True} if phone else {'viewport': {'width': 1300, 'height': 900}}
+    ctx = await browser.new_context(**size); pg = await ctx.new_page(); console(pg, tag, errors)
+    fits = "document.documentElement.scrollWidth <= innerWidth + 1"
+    async def go(h): await pg.evaluate('h => App.go(h)', h); await pg.wait_for_timeout(250); assert await pg.evaluate(fits), f'{tag}: {h} шире экрана'
+    async def run(sql): await pg.locator('#view textarea').first.fill(sql); await pg.locator('[data-guide=run]').first.click(); await pg.wait_for_timeout(350); assert await pg.evaluate(fits), f'{tag}: результат шире экрана'
+    count = lambda t: pg.evaluate("t => { const r = TSQL.execute('SELECT COUNT(*) FROM ' + t, Sandbox.db(App.pack('bank')), {}); return r.error ? null : +r.results[0].rows[0][0]; }", t)
+    await pg.goto(url); await pg.wait_for_timeout(900)
+    await pg.get_by_text('Хранить в браузере', exact=True).click(); await pg.wait_for_timeout(300)
+    await pg.fill('input[placeholder^="Фамилия и имя"]', 'Изменения Проверка'); await pg.get_by_text('Создать и начать').click(); await pg.wait_for_timeout(800)
+    await skip_survey(pg); await go('#/sandbox/bank'); n0 = await count('CurrencyRates')
+    await run("CREATE TABLE Notes (NoteID int NOT NULL, NoteText nvarchar(50));\nGO\nINSERT INTO Notes (NoteID, NoteText) VALUES (1, N'Раз'), (2, N'Два');\nGO\nSELECT * FROM Notes;\nSELECT COUNT(*) AS n FROM Notes;")
+    assert await pg.locator('.res-pane .rs-title').count() >= 2 and await pg.locator('.res-tab', has_text='Что изменилось').count() == 1, f'{tag}: два результата и вкладка изменений'
+    await run("UPDATE Clients SET Phone = '000' WHERE ClientID = 1;\nDELETE FROM CurrencyRates WHERE Currency = 'EUR';")
+    assert await pg.locator('.res-tab.active').inner_text() and 'Что изменилось' in await pg.locator('.res-tab.active').inner_text() and await pg.locator('td.dd-cell').count() == 1 and await pg.locator('tr.dd-del').count() > 5, f'{tag}: изменения не показаны'
+    assert await pg.locator('.sp-new').count() >= (0 if phone else 1) and await pg.locator('[data-guide=sandbox-reset]').count() == 1, f'{tag}: новая таблица не отмечена в схеме'
+    # ошибка в одном пакете не мешает остальным
+    await run("SELEC 1;\nGO\nINSERT INTO Notes (NoteID, NoteText) VALUES (3, N'Три');\nGO\nSELECT * FROM NoSuch;"); assert await pg.locator('.res-pane:not(.msgs) .err-box').count() == 2 and await count('Notes') == 3, f'{tag}: несколько ошибок'
+    # журнал: после перезагрузки всё на месте; уроки видят исходную базу
+    n1 = await count('CurrencyRates'); assert n1 < n0, f'{tag}: строки не удалены'
+    await pg.wait_for_timeout(900); await pg.reload(); await pg.wait_for_timeout(1000); await pg.locator('.continue-btn').click(); await pg.wait_for_timeout(600); await go('#/sandbox/bank')
+    assert await count('Notes') == 3 and await count('CurrencyRates') == n1, f'{tag}: изменения песочницы не пережили перезагрузку'
+    assert await pg.evaluate("TSQL.execute('SELECT COUNT(*) FROM CurrencyRates', App.dbFor('bank'), {}).results[0].rows[0][0]") == str(n0) or await pg.evaluate("+TSQL.execute('SELECT COUNT(*) FROM CurrencyRates', App.dbFor('bank'), {}).results[0].rows[0][0]") == n0, f'{tag}: песочница изменила учебную базу'
+    # открытая транзакция живёт между запусками
+    await run("BEGIN TRANSACTION;\nDELETE FROM Notes;"); assert await count('Notes') == 0 and await pg.locator('.sb-tran').count() == 1, f'{tag}: удаление в транзакции'
+    await run("ROLLBACK;"); assert await count('Notes') == 3, f'{tag}: ROLLBACK в следующем запуске не сработал'
+    assert not await pg.locator('.sb-tran').count(), f'{tag}: пометка об открытой транзакции осталась'
+    # временная таблица живёт между запусками, а своя база появляется в списке
+    await run("SELECT ClientID INTO #c FROM Clients WHERE ClientID < 4;"); await run("INSERT INTO Notes (NoteID, NoteText) SELECT ClientID + 100, N'из временной' FROM #c;"); assert await count('Notes') == 6, f'{tag}: временная таблица не дожила до следующего запуска'
+    if await pg.evaluate("!TSQL.execute('CREATE DATABASE Magazin', TSQL.cloneDb(App.dbFor('bank')), { write: true }).error"):   # js/engine/tsql-admin.js
+        await run("CREATE DATABASE Magazin;\nGO\nUSE Magazin;\nGO\nCREATE TABLE Goods (GoodID int PRIMARY KEY, Title nvarchar(50));")
+        assert 'Magazin' in await pg.evaluate("document.querySelector('.db-sel').selectedOptions[0].textContent"), f'{tag}: своя база не выбрана'
+        await run("INSERT INTO Goods VALUES (1, N'Чай');\nSELECT * FROM Goods;"); assert await pg.locator('.res-pane .dg').count() >= 1, f'{tag}: своя база не работает'
+        await pg.evaluate("Sandbox.forget(); App.go('#/sandbox/bank')"); await pg.wait_for_timeout(400); assert await count('Notes') == 6 and await pg.evaluate("[...document.querySelectorAll('.db-sel option')].some(o => /Magazin/.test(o.textContent))"), f'{tag}: своя база или строки из временной таблицы не восстановились из журнала'
+    # новый внешний ключ виден на схеме связей песочницы
+    await run("CREATE TABLE Calls (CallID int PRIMARY KEY, ClientID int NOT NULL REFERENCES Clients (ClientID));"); rel = await pg.evaluate("(() => { const v = Sandbox.view(App.pack('bank')); return [v.relations.some(r => r[0] === 'Calls.ClientID' && r[1] === 'Clients.ClientID'), v.pks.Calls, v.tables[0].fresh, App.pack('bank').tables.length]; })()")
+    assert rel == [True, 'CallID', True, 9], f'{tag}: связь новой таблицы: {rel}'
+    # испорченный журнал: сообщение и чистая база
+    await pg.evaluate("() => { const k = Object.keys(localStorage).find(k => k.startsWith('sqlkurs.sandbox.') && k.endsWith('.bank')), j = JSON.parse(localStorage[k]); j.items[0].sql = 'DROP TABLE NoSuchTable;'; localStorage[k] = JSON.stringify(j); Sandbox.forget(); App.dispatch(); }"); await pg.wait_for_timeout(300)
+    assert await pg.get_by_text('Прошлые изменения повторить не удалось').count() == 1 and await count('Notes') is None and await count('CurrencyRates') == n0, f'{tag}: испорченный журнал'
+    await run("DELETE FROM CurrencyRates;"); await pg.locator('[data-guide=sandbox-reset]').click(); await pg.locator('.modal .btn.primary').click(); await pg.wait_for_timeout(300); assert await count('CurrencyRates') == n0 and not await pg.locator('[data-guide=sandbox-reset]').count(), f'{tag}: исходные данные не вернулись'
+    # задачи на изменение: эталон принимается, пустой скрипт — нет
+    tasks = await pg.evaluate("Study.tasks(Packs.all()).filter(x => x.t.write).map(x => [x.t.id, Checker.check(x.t, x.t.solution, App.dbFor('bank'), App.execOpts('bank')).ok, Checker.check(x.t, 'SELECT 1 AS n', App.dbFor('bank'), App.execOpts('bank')).ok])")
+    bad = [t for t in tasks if not t[1] or t[2]]; assert not bad, f'{tag}: задачи на изменение: {bad[:5]}'
+    print(f'  {tag}: песочница, журнал, транзакция между запусками, возврат данных; задач на изменение проверено {len(tasks)}'); await ctx.close()
+
+FILE = ROOT.as_uri() + '/index.html'
+SITE = f'http://127.0.0.2:{PORT}/'
+SCENARIOS = [
+    ('site', lambda b, e: scenario(b, SITE, 'сайт (http)', e)),
+    ('file', lambda b, e: scenario(b, FILE, 'из папки (file://)', e)),
+    ('old', lambda b, e: old_progress(b, FILE, 'прежний прогресс', e)),
+    ('tracks', lambda b, e: tracks(b, FILE, 'направления, компьютер', e, False)),
+    ('tracks', lambda b, e: tracks(b, FILE, 'направления, телефон', e, True)),
+    ('docs', lambda b, e: docs(b, FILE, 'справочник, компьютер', e, False)),
+    ('docs', lambda b, e: docs(b, FILE, 'справочник, телефон', e, True)),
+    ('changes', lambda b, e: changes(b, FILE, 'изменение данных, компьютер', e, False)),
+    ('changes', lambda b, e: changes(b, FILE, 'изменение данных, телефон', e, True)),
+    ('plan', lambda b, e: plan(b, FILE, 'план запроса, компьютер', e, False)),
+    ('plan', lambda b, e: plan(b, FILE, 'план запроса, телефон', e, True)),
+    ('pwa', lambda b, e: pwa(b, SITE, 'без интернета', e)),
+    ('games', lambda b, e: games(b, FILE, 'игры, компьютер', e, False)),
+    ('games', lambda b, e: games(b, FILE, 'игры, телефон', e, True)),
+    ('guide', lambda b, e: guide(b, FILE, 'подсказки, компьютер', e, False)),
+    ('guide', lambda b, e: guide(b, FILE, 'подсказки, телефон', e, True)),
+    ('scenes', lambda b, e: scenes(b, FILE, 'анимации, компьютер', e, False)),
+    ('scenes', lambda b, e: scenes(b, FILE, 'анимации, телефон', e, True)),
+    ('study', lambda b, e: study(b, FILE, 'учёба, компьютер', e, False)),
+    ('study', lambda b, e: study(b, FILE, 'учёба, телефон', e, True)),
+]
+
 async def main():
     errors = []
+    unknown = [n for n in ONLY if n not in [x[0] for x in SCENARIOS]]
+    if unknown: print('Нет таких сценариев: ' + ', '.join(unknown) + '. Есть: ' + ', '.join(dict.fromkeys(x[0] for x in SCENARIOS))); sys.exit(2)
     srv = subprocess.Popen([sys.executable, '-m', 'http.server', str(PORT), '--bind', '127.0.0.2', '-d', str(ROOT)],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(0.8)
     try:
         async with async_playwright() as pw:
             browser = await pw.chromium.launch(headless=not SHOW)
-            await scenario(browser, f'http://127.0.0.2:{PORT}/', 'сайт (http)', errors)
-            await scenario(browser, ROOT.as_uri() + '/index.html', 'из папки (file://)', errors)
-            await old_progress(browser, ROOT.as_uri() + '/index.html', 'прежний прогресс', errors)
-            await pwa(browser, f'http://127.0.0.2:{PORT}/', 'без интернета', errors)
-            await games(browser, ROOT.as_uri() + '/index.html', 'игры, компьютер', errors, False)
-            await games(browser, ROOT.as_uri() + '/index.html', 'игры, телефон', errors, True)
-            await guide(browser, ROOT.as_uri() + '/index.html', 'подсказки, компьютер', errors, False)
-            await guide(browser, ROOT.as_uri() + '/index.html', 'подсказки, телефон', errors, True)
-            await scenes(browser, ROOT.as_uri() + '/index.html', 'анимации, компьютер', errors, False)
-            await scenes(browser, ROOT.as_uri() + '/index.html', 'анимации, телефон', errors, True)
-            await study(browser, ROOT.as_uri() + '/index.html', 'учёба, компьютер', errors, False)
-            await study(browser, ROOT.as_uri() + '/index.html', 'учёба, телефон', errors, True)
+            for name, run in SCENARIOS:
+                if not ONLY or name in ONLY: await run(browser, errors)
             await browser.close()
     finally:
         srv.terminate()

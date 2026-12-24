@@ -27,24 +27,10 @@ jobs:
         with:
           node-version: 22
 
-      - name: Уроки, ДЗ, тренажёр и шпаргалка — все эталоны выполняются
-        run: node tools/validate-course.js
-
-      - name: Учебные базы из schemas/ — данные, связи и задания
-        run: node tools/validate-packs.js
-
-      - name: Движок T-SQL — запросы с известным результатом
-        run: node tools/test-engine.js
-
-      - name: Подсказки и экскурсии — структура, метки элементов, ссылки
-        run: node tools/validate-guide.js
-
-      - name: Игры — запросы, ответы и кроссворды
-        run: node tools/validate-games.js
-      - name: Проверка анимаций
-        run: node tools/validate-scenes.js
-      - name: Проверка «Показать в движении»
-        run: node tools/validate-live.js
+      # Уроки и задачи, справочник, базы, движок, подсказки, игры, анимации, «Показать в движении».
+      # Список собирает сам tools/check.js: любой tools/validate-*.js и tools/test-*.js.
+      - name: Все проверки курса
+        run: node tools/check.js validate- test-
 
       - name: Пересобрать schemas/index.js
         run: node tools/build-index.js

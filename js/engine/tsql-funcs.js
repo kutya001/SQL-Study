@@ -45,6 +45,7 @@
     if (k === 'date' || k === 'datetime' || k === 'time') return a.fn;
     if (k === 'null') return function () { return null; };
     var t = a.type, sess = C.session;
+    if (k === 'dto') return function (ctx) { var v = a.fn(ctx); return v === null ? null : convert(v, t, TY.datetime()); };
     return function (ctx) { var v = a.fn(ctx); return v === null ? null : convert(v, t, kind === 'date' ? TY.date() : TY.datetime(), { settings: sess.settings }); };
   }
   function dateKind(a) { return a.type.kind === 'date' ? 'date' : 'datetime'; }
@@ -72,10 +73,12 @@
     var f = strFn(a[0]), n = intFn(a[1]);
     return { type: strType(a[0]), fn: function (ctx) { var s = f(ctx), k = n(ctx); if (s === null || k === null) return null; if (k < 0) throw err(536, 'Недопустимый параметр длины, переданный функции right.'); return k === 0 ? '' : s.slice(-k); } };
   });
-  def('SUBSTRING', 2, 3, function (a) {
-    var f = strFn(a[0]), st = intFn(a[1]), ln = a[2] ? intFn(a[2]) : null;
+  def('SUBSTRING', 2, 3, function (a, line) {
+    var bin = a[0].type.kind === 'binary';
+    if (a[0].type.kind !== 'str' && a[0].type.kind !== 'null' && !bin) { var te = err(8116, 'Тип данных аргумента ' + T.typeName(a[0].type) + ' недопустим для аргумента 1 функции substring.', line.line); te.hintText = 'SUBSTRING режет только текст. Сначала превратите значение в строку: SUBSTRING(CAST(… AS varchar(20)), 1, 2).'; throw te; }
+    var f = bin ? a[0].fn : strFn(a[0]), st = intFn(a[1]), ln = a[2] ? intFn(a[2]) : null;
     return {
-      type: strType(a[0]), fn: function (ctx) {
+      type: bin ? TY.binary(a[0].type.len) : strType(a[0]), fn: function (ctx) {
         var s = f(ctx), b = st(ctx), l = ln ? ln(ctx) : 1e9;
         if (s === null || b === null || l === null) return null;
         if (l < 0) throw err(537, 'Недопустимый параметр длины, переданный функции LEFT или SUBSTRING.');
@@ -85,35 +88,35 @@
       }
     };
   });
-  def('CHARINDEX', 2, 3, function (a) {
-    var f = strFn(a[0]), s = strFn(a[1]), st = a[2] ? intFn(a[2]) : null;
+  def('CHARINDEX', 2, 3, function (a, n, C) {
+    var f = strFn(a[0]), s = strFn(a[1]), st = a[2] ? intFn(a[2]) : null, k = T.collKind([a[0], a[1]], C, n.line, 'charindex');
     return {
       type: TY.int(), fn: function (ctx) {
         var x = f(ctx), y = s(ctx), b = st ? st(ctx) : 1;
         if (x === null || y === null) return null;
         if (b === null || b < 1) b = 1;
         if (x === '') return 0;
-        return y.toLowerCase().indexOf(x.toLowerCase(), b - 1) + 1;
+        return T.foldAs(y, k).indexOf(T.foldAs(x, k), b - 1) + 1;
       }
     };
   });
-  def('PATINDEX', 2, 2, function (a) {
-    var p = strFn(a[0]), s = strFn(a[1]);
+  def('PATINDEX', 2, 2, function (a, n, C) {
+    var p = strFn(a[0]), s = strFn(a[1]), k = T.collKind(a, C, n.line, 'patindex'), ai = k === 'str~ai' || k === 'str~csai';
     return {
       type: TY.int(), fn: function (ctx) {
         var pat = p(ctx), str = s(ctx);
         if (pat === null || str === null) return null;
         var lead = /^%/.test(pat), trail = /%$/.test(pat);
         var core = pat.replace(/^%/, '').replace(/%$/, '');
-        var re = T.likeToRegex(core).source.replace(/^\^/, '').replace(/\$$/, '');
-        var rx = new RegExp((lead ? '' : '^') + re + (trail ? '' : '$'), 'i');
-        var m = rx.exec(str);
+        var lr = T.likeToRegex(core, null, k), re = lr.source.replace(/^\^/, '').replace(/\$$/, '');
+        var rx = new RegExp((lead ? '' : '^') + re + (trail ? '' : '$'), lr.flags);
+        var m = rx.exec(ai ? T.foldAs(str, k) : str);
         return m ? m.index + 1 : 0;
       }
     };
   });
-  def('REPLACE', 3, 3, function (a) {
-    var s = strFn(a[0]), x = strFn(a[1]), y = strFn(a[2]);
+  def('REPLACE', 3, 3, function (a, node, C) {
+    var s = strFn(a[0]), x = strFn(a[1]), y = strFn(a[2]), k = T.collKind(a, C, node.line, 'replace');
     var n = (a[0].type.n || a[1].type.n || a[2].type.n);
     var maxed = a[0].type.len < 0;
     return {
@@ -121,8 +124,11 @@
         var str = s(ctx), f = x(ctx), r = y(ctx);
         if (str === null || f === null || r === null) return null;
         if (f === '') return str;
+        if (k === 'str~ai' || k === 'str~csai') { // ищем среди букв без надстрочных знаков, а заменяем в исходном тексте
+          var fs = T.foldAs(str, k), ff = T.foldAs(f, k), res = '', at = 0, q; while ((q = fs.indexOf(ff, at)) >= 0) { res += str.slice(at, q) + r; at = q + f.length; } return res + str.slice(at);
+        }
         var esc = f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        return str.replace(new RegExp(esc, 'gi'), function () { return r; });
+        return str.replace(new RegExp(esc, k === 'str' ? 'gi' : 'g'), function () { return r; });
       }
     };
   });
@@ -146,10 +152,11 @@
   });
   def('REPLICATE', 2, 2, function (a) {
     var s = strFn(a[0]), n = intFn(a[1]);
-    return { type: TY.str(a[0].type.len < 0 ? -1 : 8000, a[0].type.n), fn: function (ctx) { var x = s(ctx), k = n(ctx); if (x === null || k === null || k < 0) return null; return new Array(k + 1).join(x); } };
+    var lim = a[0].type.kind === 'str' && a[0].type.len < 0 ? -1 : a[0].type.n ? 4000 : 8000;      // без varchar(max) сервер обрезает ответ до 8000 байт
+    return { type: TY.str(lim, a[0].type.n), fn: function (ctx) { var x = s(ctx), k = n(ctx); if (x === null || k === null || k < 0) return null; if (lim > 0 && x.length * k > lim) return new Array(Math.ceil(lim / x.length) + 1).join(x).slice(0, lim); return new Array(k + 1).join(x); } };
   });
   def('REVERSE', 1, 1, function (a) { var s = strFn(a[0]); return { type: strType(a[0]), fn: function (ctx) { var x = s(ctx); return x === null ? null : x.split('').reverse().join(''); } }; });
-  def('SPACE', 1, 1, function (a) { var n = intFn(a[0]); return { type: TY.str(8000), fn: function (ctx) { var k = n(ctx); return k === null || k < 0 ? null : new Array(k + 1).join(' '); } }; });
+  def('SPACE', 1, 1, function (a) { var n = intFn(a[0]); return { type: TY.str(8000), fn: function (ctx) { var k = n(ctx); return k === null || k < 0 ? null : new Array(Math.min(k, 8000) + 1).join(' '); } }; });
   def('STUFF', 4, 4, function (a) {
     var s = strFn(a[0]), st = intFn(a[1]), ln = intFn(a[2]), ins = strFn(a[3]);
     return { type: strType(a[0], a[0].type.len < 0 ? -1 : 8000), fn: function (ctx) { var x = s(ctx), b = st(ctx), l = ln(ctx), y = ins(ctx); if (x === null || b === null || l === null) return null; if (b < 1 || b > x.length || l < 0) return null; return x.slice(0, b - 1) + (y === null ? '' : y) + x.slice(b - 1 + l); } };
@@ -194,7 +201,7 @@
   }
   def('ABS', 1, 1, function (a) { var f = numFn(a[0]); return { type: sameNumType(a[0].type), fn: function (ctx) { var v = f(ctx); return v === null ? null : Math.abs(v); } }; });
   def('SIGN', 1, 1, function (a) { var f = numFn(a[0]); return { type: sameNumType(a[0].type), fn: function (ctx) { var v = f(ctx); return v === null ? null : (v > 0 ? 1 : v < 0 ? -1 : 0); } }; });
-  def('ROUND', 2, 3, function (a) {
+  def('ROUND', 2, 3, function (a, node) {
     var f = numFn(a[0]), n = intFn(a[1]), m = a[2] ? intFn(a[2]) : null;
     var t = sameNumType(a[0].type);
     return {
@@ -206,6 +213,11 @@
         else if (d >= 0) r = T.roundHalfAway(v, d);
         else { var p = Math.pow(10, -d); r = (v < 0 ? -1 : 1) * Math.round(Math.abs(v) / p + 1e-9) * p; }
         if (t.kind === 'int') return Math.trunc(r);
+        if (t.kind === 'decimal' && t.p <= 15 && Math.abs(r) >= Math.pow(10, t.p - t.s) && Math.abs(v) < Math.pow(10, t.p - t.s)) {
+          var oe = err(8115, 'Ошибка арифметического переполнения при преобразовании выражения к типу данных numeric.', node.line);
+          oe.hintText = 'ROUND возвращает тот же тип, что и у аргумента: ' + T.typeFull(t) + '. Число ' + T.display(r, TY.dec(38, t.s)) + ' в него не помещается. Приведите аргумент к типу пошире: ROUND(CAST(… AS decimal(18,2)), …).';
+          throw oe;
+        }
         return r;
       }
     };
@@ -233,10 +245,17 @@
     return t;
   }
   T.unifyTypes = unify;
+  // Вид правил сравнения для строковых аргументов; у столбцов с разной сортировкой — ошибка 468
+  T.collKind = function (list, C, line, op) {
+    var cl = T.collOf(list, line); if (cl && cl.bad) throw T.collErr(cl.bad, op || 'equal to', line);
+    return T.collation(cl ? cl.n : T.dbColl(C && C.session)).kind;
+  };
+  // Правила базы: по ним сравниваются константы и переменные, их получают новые столбцы
+  T.dbColl = function (S) { var o = S && S.db && S.db.objs; return o && o.props && o.props.collation || T.DEFCOLL; };
   function castTo(a, t, C) {
     var from = a.type;
     if (from.kind === t.kind && (from.kind !== 'decimal' || (from.p === t.p && from.s === t.s)) && (from.kind !== 'str')) return a.fn;
-    if (from.kind === 'str' && t.kind === 'str') return a.fn;
+    if (from.kind === 'str' && t.kind === 'str') return from.n && !t.n ? function (ctx) { var v = a.fn(ctx); return v === null ? null : T.toVarchar(v); } : a.fn;
     if (!T.implicitOk(from, t)) throw err(206, 'Конфликт типов операндов: ' + T.typeName(from) + ' несовместим с ' + T.typeName(t));
     var sess = C.session;
     return function (ctx) { var v = a.fn(ctx); return v === null ? null : convert(v, from, t, { settings: sess.settings }); };
@@ -252,14 +271,15 @@
   });
   def('COALESCE', 1, 254, function (a, n, C) {
     if (a.length < 2) throw err(189, 'Функции coalesce требуется не менее 2 аргументов.', n.line);
+    if (a.every(function (x) { return x.type.kind === 'null'; })) throw err(4127, 'По крайней мере один из аргументов COALESCE должен быть выражением, отличным от константы NULL.', n.line);
     var t = unify(a, C);
     var fs = a.map(function (x) { return castTo(x, t, C); });
     return { type: t, fn: function (ctx) { for (var i = 0; i < fs.length; i++) { var v = fs[i](ctx); if (v !== null) return v; } return null; } };
   });
   def('NULLIF', 2, 2, function (a, n, C) {
-    var ct = T.strongerType(a[0].type, a[1].type);
+    var ct = T.strongerType(a[0].type, a[1].type), ck = ct.kind === 'str' ? T.collKind(a, C, n.line, 'equal to') : ct.kind;
     var f0 = castTo(a[0], ct, C), f1 = castTo(a[1], ct, C);
-    return { type: a[0].type.kind === 'null' ? TY.int() : a[0].type, fn: function (ctx) { var x = a[0].fn(ctx); if (x === null) return null; var cx = f0(ctx), cy = f1(ctx); if (cy !== null && T.cmpVal(cx, cy, ct.kind) === 0) return null; return x; } };
+    return { type: a[0].type.kind === 'null' ? TY.int() : a[0].type, fn: function (ctx) { var x = a[0].fn(ctx); if (x === null) return null; var cx = f0(ctx), cy = f1(ctx); if (cy !== null && T.cmpVal(cx, cy, ck) === 0) return null; return x; } };
   });
   def('CHOOSE', 2, 254, function (a, n, C) {
     var idx = intFn(a[0]);
@@ -269,8 +289,8 @@
   });
   def('GREATEST,LEAST', 1, 254, function (a, n, C) {
     var t = unify(a, C), fs = a.map(function (x) { return castTo(x, t, C); });
-    var g = n.name === 'GREATEST';
-    return { type: t, fn: function (ctx) { var best = null; for (var i = 0; i < fs.length; i++) { var v = fs[i](ctx); if (v === null) continue; if (best === null || (g ? T.cmpVal(v, best, t.kind) > 0 : T.cmpVal(v, best, t.kind) < 0)) best = v; } return best; } };
+    var g = n.name === 'GREATEST', gk = t.kind === 'str' ? T.collKind(a, C, n.line, n.name.toLowerCase()) : t.kind;
+    return { type: t, fn: function (ctx) { var best = null; for (var i = 0; i < fs.length; i++) { var v = fs[i](ctx); if (v === null) continue; if (best === null || (g ? T.cmpVal(v, best, gk) > 0 : T.cmpVal(v, best, gk) < 0)) best = v; } return best; } };
   });
   def('DB_NAME', 0, 0, function (a, n, C) {
     var nm = (C.session.db && C.session.db.name) || 'master';
@@ -325,14 +345,16 @@
       case 'second': return p.ss;
       case 'millisecond': return p.ms;
       case 'iso_week': return isoWeek(v);
+      case 'microsecond': return p.ms * 1000;
+      case 'nanosecond': return p.ms * 1000000;
     }
     return null;
   }
   T.datePart = datePart;
-  var TIME_PARTS = { hour: 1, minute: 1, second: 1, millisecond: 1 };
+  var TIME_PARTS = { hour: 1, minute: 1, second: 1, millisecond: 1, microsecond: 1, nanosecond: 1 };
   function checkPartForDate(part, kind, fname) {
     if (kind === 'time' && !TIME_PARTS[part]) throw err(9810, 'Тип данных time не поддерживает часть даты ' + part + ' в функции ' + fname.toLowerCase() + '.');
-    if (kind === 'date' && (part === 'hour' || part === 'minute' || part === 'second' || part === 'millisecond')) {
+    if (kind === 'date' && TIME_PARTS[part]) {
       throw err(9810, 'Тип данных date не поддерживает часть даты ' + part + ' в функции ' + fname.toLowerCase() + '.');
     }
   }
@@ -374,6 +396,8 @@
       case 'minute': return v + n * 60000;
       case 'second': return v + n * 1000;
       case 'millisecond': return v + n;
+      case 'microsecond': return v + Math.trunc(n / 1000);
+      case 'nanosecond': return v + Math.trunc(n / 1000000);
     }
     throw err(9810, 'Часть даты ' + part + ' не поддерживается функцией dateadd.');
   }
@@ -406,6 +430,8 @@
       case 'minute': return Math.floor(b / 60000) - Math.floor(a / 60000);
       case 'second': return Math.floor(b / 1000) - Math.floor(a / 1000);
       case 'millisecond': return b - a;
+      case 'microsecond': return (b - a) * 1000;
+      case 'nanosecond': return (b - a) * 1000000;
     }
     throw err(9810, 'Часть даты ' + part + ' не поддерживается функцией datediff.');
   }
@@ -467,9 +493,10 @@
     var s = strFn(a[0]), sess = C.session;
     return { type: TY.int(), fn: function (ctx) { var v = s(ctx); if (v === null) return 0; try { T.parseDateStr(v, 'datetime', sess.settings); return 1; } catch (e) { return 0; } } };
   });
+  // 1 — если текст превращается хотя бы в один числовой тип. Деньги пишут со знаком валюты и запятыми, поэтому '$' и '1,5' — тоже «числа»
   def('ISNUMERIC', 1, 1, function (a) {
     var s = strFn(a[0]);
-    return { type: TY.int(), fn: function (ctx) { var v = s(ctx); if (v === null) return 0; return /^\s*[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\s*$/.test(v) || /^\s*[$€£¥]\s*\d/.test(v) ? 1 : 0; } };
+    return { type: TY.int(), fn: function (ctx) { var v = s(ctx); if (v === null || !(v = v.trim())) return 0; return /^[+-]?(\d+\.?\d*|\.\d+)([eEdD][+-]?\d+)?$/.test(v) || T.MONEY.test(v) ? 1 : 0; } };
   });
 
   /* ---------- FORMAT ---------- */

@@ -28,10 +28,10 @@
     });
   };
   // Кому нужна помощь: давно не заходил, застрял на задаче, часто открывает решения
-  Team.stuck = function (users, mods) {
-    var lessons = A.allLessons(mods), tasks = {}; G.Study.tasks(P.all()).forEach(function (x) { tasks[x.t.id] = x; });
+  Team.stuck = function (users) {
+    var tasks = {}; G.Study.tasks(P.all()).forEach(function (x) { tasks[x.t.id] = x; });
     return users.map(function (u) {
-      var why = [], days = Math.floor((Date.now() - lastSeen(u)) / DAY), at = lessons.filter(function (x) { return !(u.lessons && u.lessons[x.l.id] && u.lessons[x.l.id].done); })[0];
+      var why = [], days = Math.floor((Date.now() - lastSeen(u)) / DAY), at = A.allLessons(A.trackModules(u)).filter(function (x) { return !(u.lessons && u.lessons[x.l.id] && u.lessons[x.l.id].done); })[0];
       if (!at) return null;
       if (days >= 7) why.push('не заходил ' + days + ' ' + U.plural(days, 'день', 'дня', 'дней'));
       Object.keys(u.items || {}).forEach(function (id) { var it = u.items[id]; if (!it.ok && it.tries >= 4 && tasks[id]) why.push('не решается «' + (tasks[id].t.title || id) + '»: попыток ' + it.tries); });
@@ -69,25 +69,31 @@
       VIEWS.forEach(function (v, i) { tabs.appendChild(h('button.chip' + (i === tab ? '.on' : ''), { type: 'button', 'aria-pressed': String(i === tab), onclick: function () { tab = i; draw(); } }, v[0])); });
       VIEWS[tab][1]();
     }
-    var bankMods = A.packModules(A.pack('bank')), packs = P.all();
+    // Модули, которые изучает хотя бы один ученик группы: у каждого — свои, по направлению
+    var packs = P.all(), all = A.packModules(A.pack('bank'));
+    function groupMods() { return all.filter(function (m) { return users.some(function (u) { return A.trackModules(u).indexOf(m) >= 0; }); }); }
+    function examText(u) {
+      return G.Study.kinds().map(function (k) { var b = G.Study.best(u, k); return b ? (k === 'analyst' ? '' : G.COURSE.trackById(k).title + ': ') + b.pct + '%' + (b.pass ? ' сдан' : '') : ''; }).filter(Boolean).join(', ') || '—';
+    }
     function totals() {
-      var lessonsAll = A.allLessons(bankMods), packTasks = packs.map(function (p) { var ids = p.trainer.map(function (t) { return t.id; }); p.sets.forEach(function (s) { s.tasks.forEach(function (t) { ids.push(t.id); }); }); return ids; });
-      var cols = ['Сотрудник', 'Отдел', 'XP', 'Ранг', 'Решено задач', 'Уроки', 'ДЗ', 'Экзамен', 'Задачи по базам', 'Изучает базы', 'Обновлено'];
+      var tracks = users.some(function (u) { return A.trackChosen(u) && A.track(u).id !== 'analyst'; }), packTasks = function (p, u) { var ids = A.myTrainer(p, u).map(function (t) { return t.id; }); p.sets.forEach(function (s) { s.tasks.forEach(function (t) { ids.push(t.id); }); }); return ids; };
+      var cols = ['Сотрудник', 'Отдел'].concat(tracks ? ['Направление'] : [], ['XP', 'Ранг', 'Решено задач', 'Уроки', 'ДЗ', 'Экзамен', 'Задачи по базам', 'Изучает базы', 'Обновлено']);
       var rows = users.map(function (u) {
-        var ld = lessonsAll.filter(function (x) { return u.lessons && u.lessons[x.l.id] && u.lessons[x.l.id].done; }).length, hw = 0, hwAll = 0, act = P.activeIds(u), best = G.Study.best(u);
+        var bankMods = A.trackModules(u), lessonsAll = A.allLessons(bankMods), ld = lessonsAll.filter(function (x) { return u.lessons && u.lessons[x.l.id] && u.lessons[x.l.id].done; }).length, hw = 0, hwAll = 0, act = P.activeIds(u);
         bankMods.forEach(function (m) { (m.homework || []).forEach(function (t) { hwAll++; if (done(u, t.id)) hw++; }); });
-        return [u.name, u.dept || '', String(u.xp || 0), A.rank(u.xp || 0).name, String((u.stats && u.stats.solved) || 0), ld + '/' + lessonsAll.length, hw + '/' + hwAll, best ? best.pct + '%' + (best.pass ? ' сдан' : '') : '—',
-          packs.map(function (p, i) { return p.dbName + ' ' + packTasks[i].filter(function (id) { return done(u, id); }).length + '/' + packTasks[i].length; }).join(', '), packs.filter(function (p) { return act.indexOf(p.id) >= 0; }).map(function (p) { return p.title; }).join(', '), U.fmtDate(u.updated)];
+        return [u.name, u.dept || ''].concat(tracks ? [A.track(u).title] : [], [String(u.xp || 0), A.rank(u.xp || 0).name, String((u.stats && u.stats.solved) || 0), ld + '/' + lessonsAll.length, hw + '/' + hwAll, examText(u),
+          packs.map(function (p) { var ids = packTasks(p, u); return p.dbName + ' ' + ids.filter(function (id) { return done(u, id); }).length + '/' + ids.length; }).join(', '), packs.filter(function (p) { return act.indexOf(p.id) >= 0; }).map(function (p) { return p.title; }).join(', '), U.fmtDate(u.updated)]);
       });
       holder.appendChild(G.Grid.table(cols, rows, null, { max: 1000 }));
       holder.appendChild(h('div.row-btns', h('button.btn', { onclick: function () { csv('svodka_po_gruppe.csv', cols, rows); } }, 'Скачать CSV для Excel')));
     }
     function heat() {
+      var bankMods = groupMods();
       holder.appendChild(h('p.muted', 'Сколько процентов уроков и домашних заданий модуля сделано. Наведите на номер, чтобы увидеть тему.'));
-      var avg = bankMods.map(function (m) { return Math.round(users.reduce(function (s, u) { return s + modPct(u, m); }, 0) / users.length); });
-      function cell(v) { var e = h('td.th-c', v ? String(v) : ''); e.style.setProperty('--v', v / 100); if (v >= 60) e.classList.add('hi'); return e; }
+      var avg = bankMods.map(function (m) { var l = users.filter(function (u) { return A.trackModules(u).indexOf(m) >= 0; }); return Math.round(l.reduce(function (s, u) { return s + modPct(u, m); }, 0) / l.length); });
+      function cell(v, off) { var e = h('td.th-c' + (off ? '.off' : ''), off && !v ? { title: 'Модуля нет в направлении ученика' } : {}, v ? String(v) : ''); e.style.setProperty('--v', v / 100); if (v >= 60) e.classList.add('hi'); return e; }
       holder.appendChild(h('div.team-heat', h('table', h('thead', h('tr', h('th', 'Ученик'), bankMods.map(function (m) { return h('th', { title: m.num + '. ' + m.title }, String(m.num)); }))),
-        h('tbody', users.map(function (u) { return h('tr', h('th', u.name), bankMods.map(function (m) { return cell(modPct(u, m)); })); }), h('tr.avg', h('th', 'В среднем'), avg.map(cell))))));
+        h('tbody', users.map(function (u) { return h('tr', h('th', u.name), bankMods.map(function (m) { return cell(modPct(u, m), A.trackModules(u).indexOf(m) < 0); })); }), h('tr.avg', h('th', 'В среднем'), avg.map(function (v) { return cell(v); }))))));
       holder.appendChild(h('h3', 'Какие темы даются труднее'));
       var tp = Team.topics(users, bankMods).filter(function (t) { return t.n >= 3; }).sort(function (a, b) { return a.first - b.first; });
       if (!tp.length) { holder.appendChild(h('p.muted', 'Пока мало решённых задач, чтобы сравнивать темы.')); return; }
@@ -102,7 +108,7 @@
       holder.appendChild(h('div.row-btns', h('button.btn', { onclick: function () { csv('trudnye_zadachi.csv', cols, l.map(function (r) { return [r.x.t.title || r.x.t.id, r.x.from, r.n, r.ok, r.first + '%', String(r.avg).replace('.', ','), r.sol]; })); } }, 'Скачать CSV для Excel')));
     }
     function stuck() {
-      var l = Team.stuck(users, bankMods);
+      var l = Team.stuck(users);
       if (!l.length) { holder.appendChild(h('div.card.pad.center.st-empty', I('check-circle', 34), h('h3', 'Все идут ровно'), h('p.muted', 'Нет тех, кто давно не заходил или застрял на задаче.'))); return; }
       holder.appendChild(h('p.muted', 'Кто не заходил неделю и дольше, застрял на задаче или часто открывает решения.'));
       holder.appendChild(h('div.team-help', l.map(function (r) { return h('div.card.pad', h('b', r.u.name), r.u.dept ? h('span.muted.small', ' · ' + r.u.dept) : null, h('ul', r.why.map(function (w) { return h('li', w); })), h('div.muted.small', 'Остановился: модуль ' + r.at.m.num + ', урок ' + (r.at.i + 1) + ' «' + r.at.l.title + '»')); })));

@@ -10,6 +10,7 @@ let queries = 0, parts = 0, frames = 0;
 const err = (w, m) => errors.push(w + ' — ' + m), fmt = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 
 function check(where, sql, pack) {
+  if (!L.ok(sql)) return;   // скрипты, которые что-то меняют, в движении не показываются
   const exec = (q, o) => T.execute(q, pack.db, Object.assign({ dbs }, o)), r0 = exec(sql);
   if (r0.error) return;   // примеры с намеренной ошибкой
   queries++;
@@ -36,14 +37,14 @@ function check(where, sql, pack) {
     if (i === ps.length - 1 && p.kind === 'select' && last && /^Готово/.test(end) && !end.includes(' ' + fmt(last.rows.length) + ' ')) err(w, 'в последнем кадре «' + end + '», а запрос вернул строк: ' + last.rows.length);
   });
 }
-const task = (t, w, p) => { if (t.solution) check(w + ' ' + t.id, t.solution, p); if (t.sql) check(w, t.sql, p); (t.wrong || []).concat(t.alsoOk || []).forEach((q, i) => check(w + ' ' + t.id + ', вариант ' + (i + 1), q, p)); };
+const task = (t, w, p) => { if (t.write || t.setup) return; if (t.solution) check(w + ' ' + t.id, t.solution, p); if (t.sql) check(w, t.sql, p); (t.wrong || []).concat(t.alsoOk || []).forEach((q, i) => check(w + ' ' + t.id + ', вариант ' + (i + 1), q, p)); };
 packs.forEach(p => {
   p.modules.forEach(m => { m.lessons.forEach(l => l.steps.concat(l.training || []).forEach((s, i) => task(s, l.id + ' шаг ' + (i + 1), p))); (m.homework || []).forEach(t => task(t, 'ДЗ', p)); });
   p.trainer.forEach(t => task(t, 'тренажёр', p));
   p.sets.forEach(s => s.tasks.forEach(t => task(t, 'практикум', p)));
   (p.examples || []).forEach(e => task(e, 'пример «' + e.title + '»', p));
 });
-(globalThis.COURSE.exam || { tasks: [] }).tasks.forEach(t => task(t, 'экзамен', packs[0]));
+Object.values(globalThis.COURSE.exams).forEach(e => e.tasks.forEach(t => task(t, 'экзамен', packs[0])));
 // отдельные случаи, которых в курсе нет
 const bank = packs[0], ex = (q, o) => T.execute(q, bank.db, Object.assign({ dbs }, o));
 [["SELECT City FROM Clients UNION ALL SELECT City FROM Branches ORDER BY City", 3], ["DECLARE @c nvarchar(50) = N'Ош'\nSELECT * FROM Clients WHERE City = @c", 1], ["WITH A AS (SELECT ClientID FROM Clients), B AS (SELECT * FROM A) SELECT COUNT(*) FROM B", 3],

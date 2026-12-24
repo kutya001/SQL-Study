@@ -31,5 +31,5 @@
     return box;
   }
   var foot = U.qs('#foot'); if (foot) { foot.appendChild(document.createTextNode(' · ')); foot.appendChild(link()); }
-  G.Version = { current: cur, open: open, link: link, card: card, homeCard: homeCard };
+  G.Version = { current: cur, markSeen: function () { seen(cur); }, open: open, link: link, card: card, homeCard: homeCard };
 })(window);

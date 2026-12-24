@@ -1,5 +1,7 @@
 /* ============================================================
-   Итоговый экзамен: банк задач (база Bank).
+   Итоговый экзамен направления «Аналитик»: банк задач (база Bank).
+   Экзамены разработчика (модули m16–m27) и администратора (m28–m32)
+   наполняются из content/bank/<модуль>.js — см. COURSE.exams в course.js.
    Приложение собирает вариант случайно: по одной задаче на каждый
    модуль m01–m14 и по второй — из модулей списка extra.
 
@@ -386,3 +388,4 @@ COURSE.exam = {
       alsoOk: ["SELECT Channel, Status, COUNT(*) AS Cnt FROM Transactions WHERE TransDate >= '20261001' AND TransDate < '20261101' GROUP BY GROUPING SETS ((Channel, Status), (Channel), (Status), ());"] }
   ]
 };
+COURSE.exams.analyst = COURSE.exam;

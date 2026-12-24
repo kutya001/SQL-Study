@@ -10,7 +10,8 @@ const GM = globalThis.GAMES, K = globalThis.GameCore;
 const bank = packs.find(p => p.id === 'bank');
 const errors = []; let tasks = 0, words = 0, cards = 0;
 const err = (w, m) => errors.push(w + ' — ' + m);
-const run = sql => { const r = T.execute(sql, bank.db, { dbs, now: bank.today }); if (r.error) throw new Error(r.error.message); return r.results[r.results.length - 1]; };
+// команды, которые меняют данные (модули разработчика и администратора), выполняются на копии базы
+const run = sql => { const c = globalThis.Checker.copy(bank.db, { dbs, now: bank.today }), r = T.execute(sql, c.db, c.opts); if (r.error) throw new Error(r.error.message); return r.results[r.results.length - 1]; };
 const scalar = sql => K.show(run(sql).rows[0][0]);
 const uniq = a => new Set(a).size === a.length;
 const ids = Object.keys(GM.modules), main = (globalThis.COURSE.modules.length ? globalThis.COURSE.modules : bank.modules || []).map(m => m.id);
